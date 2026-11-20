@@ -97,6 +97,12 @@ This hidden directory is automatically created in your home folder when you firs
   - Tracks applied suggestions (`master`, `pull`, `c`) so selected suggestions do not reappear on subsequent runs.
   - Synchronized into delimited `# >>> minhthetus-cli aliases >>>` ... `# <<< minhthetus-cli aliases <<<` blocks across `~/.zshrc`, `~/.bashrc`, `~/.bash_profile`, and Windows PowerShell (`5.1` and `7+`) profiles.
 
+### 6. `backups/pam/`
+- **File Type**: `Directory` (`0700`) containing PAM backup files (`*.bak`, `0600`) and Windows revert state (`windows-fingerprint-state.json`, `0600`)
+- **Purpose**: Stores pre-modification backups outside `/etc/pam.d/` (and prior Windows UAC/service/sudo state) so `sys setup finger-print --disable` can safely revert changes without leaving `.bak` files inside `/etc/pam.d/`.
+- **Supported CLI**: `minhthetus-cli sys setup finger-print`
+- **Security**: Contains NO user passwords or authentication secrets.
+
 ---
 
 ## Shell Completion Profiles (Managed Outside `~/.minhthetus-cli/`)
@@ -118,6 +124,7 @@ Rather than generating static `completion.zsh`/`completion.bash` files inside `~
   - **cmd/setup_completion.go**, **cmd/completion_windows.go**, **cmd/completion_other.go**: Manage fast cross-platform shell detection, `--shell` overrides, and RC/profile completion hooks.
   - **cmd/uninstall.go**: Performs block-aware cleanup of shell completion hooks and binary removal.
   - **cmd/sys/alias.go** & **cmd/sys/alias_shell.go**: Manage `aliases.json` persistence and cross-shell profile synchronization.
+  - **cmd/sys/setup_fingerprint_pam.go**: Manages `~/.minhthetus-cli/backups/pam/` external PAM backups and Windows revert state.
   - **internal/config/**: Manages `~/.minhthetus-cli/` JSON configuration files.
   - **internal/git/**: Handles Git account and repository tracking logic.
   - **internal/config/tag_presets.go** & **cmd/git/tag_dev_stg.go**: Manage global tag prefix presets in `git-tag-presets.json`.
