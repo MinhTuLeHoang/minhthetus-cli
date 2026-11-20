@@ -24,6 +24,20 @@ func (m multiChooseModel) Init() tea.Cmd {
 }
 
 func (m multiChooseModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if len(m.options) == 0 {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok && (keyMsg.String() == "ctrl+c" || keyMsg.String() == "esc") {
+			m.canceled = true
+		}
+		m.quitting = true
+		return m, tea.Quit
+	}
+
+	if m.cursor < 0 {
+		m.cursor = 0
+	} else if m.cursor >= len(m.options) {
+		m.cursor = len(m.options) - 1
+	}
+
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -40,7 +54,9 @@ func (m multiChooseModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = 0
 			}
 		case " ":
-			m.selected[m.cursor] = !m.selected[m.cursor]
+			if m.cursor >= 0 && m.cursor < len(m.selected) {
+				m.selected[m.cursor] = !m.selected[m.cursor]
+			}
 		case "enter":
 			m.quitting = true
 			return m, tea.Quit
