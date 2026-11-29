@@ -6,22 +6,16 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func TestMultiChoose_EmptyOptionsReturnsEmptyWithoutPanic(t *testing.T) {
+func TestMultiChoose_EmptyOptionsReturnsErrorWithoutPanic(t *testing.T) {
 	selected, err := MultiChoose("Select", []string{}, nil, 0)
-	if err != nil {
-		t.Fatalf("expected nil error for empty options, got %v", err)
-	}
-	if len(selected) != 0 {
-		t.Fatalf("expected empty selection slice, got %#v", selected)
+	if err == nil {
+		t.Fatalf("expected error for empty options, got nil (selected=%#v)", selected)
 	}
 
 	// Out-of-bounds initialCursor with empty options must also return safely.
 	selected, err = MultiChoose("Select", nil, []bool{true}, 5)
-	if err != nil {
-		t.Fatalf("expected nil error for nil options, got %v", err)
-	}
-	if len(selected) != 0 {
-		t.Fatalf("expected empty selection slice, got %#v", selected)
+	if err == nil {
+		t.Fatalf("expected error for nil options, got nil (selected=%#v)", selected)
 	}
 }
 

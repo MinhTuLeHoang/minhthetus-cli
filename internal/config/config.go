@@ -110,16 +110,7 @@ func ReadFile(filename string, v interface{}) error {
 	return json.Unmarshal(data, v)
 }
 
-<<<<<<< HEAD
-// WriteFile marshals and writes JSON to a file in ~/.minhthetus-cli/
-=======
-// ReadFile reads and unmarshals JSON from a file in ~/.minhthetus-cli/
-func ReadFile(filename string, v interface{}) error {
-	return ReadFileWithDefault(filename, []byte("[]"), v)
-}
-
 // WriteFile marshals and atomically writes JSON to a file in ~/.minhthetus-cli/
->>>>>>> 088742c (fix(sys/alias): harden PowerShell AST quoting/chaining, config recovery, and partial sync)
 func WriteFile(filename string, v interface{}) error {
 	filePath, err := GetConfigFilePath(filename)
 	if err != nil {
