@@ -35,6 +35,8 @@ var (
 	PointerIcon   = "👉"
 	PlusIcon      = "➕"
 	SearchIcon    = "🔍"
+	LockIcon      = "🔒"
+	ShieldIcon    = "🛡️"
 )
 
 // SuccessMessage returns a formatted success message

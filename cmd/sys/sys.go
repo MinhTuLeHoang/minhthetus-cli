@@ -18,4 +18,5 @@ func init() {
 	Cmd.AddCommand(CleanMyMacCmd)
 	Cmd.AddCommand(HostCmd)
 	Cmd.AddCommand(AliasCmd)
+	Cmd.AddCommand(SetupCmd)
 }
