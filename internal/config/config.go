@@ -101,6 +101,9 @@ func ensureConfig(filename string) (string, error) {
 // ReadFile reads and unmarshals JSON from a file in ~/.minhthetus-cli/
 func ReadFile(filename string, v interface{}) error {
 	filePath, err := ensureConfig(filename)
+	if err != nil {
+		return err
+	}
 
 	data, err := os.ReadFile(filePath)
 	if err != nil {
