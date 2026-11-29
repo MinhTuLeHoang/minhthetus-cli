@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
-	"github.com/MinhTuLeHoang/minhthetus-cli/internal/config"
 	internalgit "github.com/MinhTuLeHoang/minhthetus-cli/internal/git"
 	"github.com/MinhTuLeHoang/minhthetus-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -18,23 +18,20 @@ var (
 	majorInc bool
 	message  string
 	reconfig bool
-	pickMode bool
-	prodMode bool
 )
 
 var TagDevStgCmd = &cobra.Command{
-	Use:   "tag-dev-stg",
-	Short: "Dynamically manage, validate, create, and independently push deployment tags.",
-	Long: `Calculates the next semantic version across repository-specific tag rules (sandbox or production),
-validates all target tags against both local and remote before creating any tag, and creates/pushes each tag sequentially.`,
-	Example: `minhthetus-cli git tag-dev-stg
-minhthetus-cli git tag-dev-stg -P -m "Hotfix release"
-minhthetus-cli git tag-dev-stg -p -P
-minhthetus-cli git tag-dev-stg --prod -N
-minhthetus-cli git tag-dev-stg --reconfig`,
+	Use:     "tag-auto",
+	Aliases: []string{"tag-dev-stg"},
+	Short:   "Dynamically manage, validate, create, and independently push deployment tags.",
+	Long: `Auto-detects repository environments and tag patterns, validates all target tags against both local and remote
+before creating any tag, and creates/pushes each tag sequentially.`,
+	Example: `minhthetus-cli git tag-auto
+minhthetus-cli git tag-auto -P -m "Hotfix release"
+minhthetus-cli git tag-auto -rc`,
 	Args: cobra.NoArgs,
 	Annotations: map[string]string{
-		"title": "Git Tag Dev/Stg",
+		"title": "Git Tag Auto",
 	},
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{
@@ -42,9 +39,7 @@ minhthetus-cli git tag-dev-stg --reconfig`,
 			"-N", "--minor",
 			"-M", "--major",
 			"-m", "--message",
-			"-c", "--reconfig",
-			"-p", "--pick",
-			"--prod",
+			"-rc", "--reconfig",
 			"-h", "--help",
 		}, cobra.ShellCompDirectiveNoFileComp
 	},
@@ -58,9 +53,7 @@ func init() {
 	TagDevStgCmd.Flags().BoolVarP(&minorInc, "minor", "N", false, "Increment the minor version (e.g. 1.0.0 -> 1.1.0)")
 	TagDevStgCmd.Flags().BoolVarP(&majorInc, "major", "M", false, "Increment the major version (e.g. 1.0.0 -> 2.0.0)")
 	TagDevStgCmd.Flags().StringVarP(&message, "message", "m", "", "Provide a custom tag message")
-	TagDevStgCmd.Flags().BoolVarP(&reconfig, "reconfig", "c", false, "Reconfigure the repository's tag prefix rule")
-	TagDevStgCmd.Flags().BoolVarP(&pickMode, "pick", "p", false, "Pick a subset of prefixes from the saved rule for this run only")
-	TagDevStgCmd.Flags().BoolVar(&prodMode, "prod", false, "Use the repository's production tag rule (minhthetus.tag.prod)")
+	TagDevStgCmd.Flags().BoolVar(&reconfig, "reconfig", false, "Reconfigure the repository's tag environments (-rc)")
 
 	TagDevStgCmd.MarkFlagsMutuallyExclusive("patch", "minor", "major")
 
@@ -94,11 +87,7 @@ func runTagDevStg() {
 		os.Exit(1)
 	}
 
-	envBadge := ui.CyanStyle().Bold(true).Render(EnvLabel(prodMode))
-	if prodMode {
-		envBadge = ui.PurpleStyle().Bold(true).Render(EnvLabel(prodMode))
-	}
-	fmt.Printf("%s (%s)\n", ui.InfoMessage("Starting tag workflow"), envBadge)
+	fmt.Println(ui.InfoMessage("Starting tag workflow"))
 
 	// 2. Check origin remote & fetch latest tags
 	hasOrigin := gitClient.HasRemote("origin")
@@ -120,65 +109,75 @@ func runTagDevStg() {
 		os.Exit(1)
 	}
 
-	// 4. Resolve or configure repository tag prefix rule
-	configKey := ConfigKeyForEnv(prodMode)
-	rawRule, err := gitClient.GetLocalConfig(configKey)
+	// 4. Resolve or configure repository tag environments
+	rawCfg, err := gitClient.GetLocalConfig(LocalConfigTagConfigKey)
 	if err != nil {
-		fmt.Println(ui.ErrorMessage(fmt.Sprintf("Failed to read local git config (%s): %v", configKey, err)))
+		fmt.Println(ui.ErrorMessage(fmt.Sprintf("Failed to read local git config (%s): %v", LocalConfigTagConfigKey, err)))
+		os.Exit(1)
+	}
+	rawSandbox, _ := gitClient.GetLocalConfig(LocalConfigSandboxKey)
+	rawProd, _ := gitClient.GetLocalConfig(LocalConfigProdKey)
+
+	repoCfg, hasCfg, cfgLoadErr := LoadOrMigrateRepoTagConfig(rawCfg, rawSandbox, rawProd)
+	if !reconfig && cfgLoadErr != nil {
+		fmt.Println(ui.ErrorMessage(fmt.Sprintf("Invalid tag configuration in local git config: %v. Run with -rc/--reconfig to update it.", cfgLoadErr)))
 		os.Exit(1)
 	}
 
-	rulePrefixes := ParsePrefixRule(rawRule)
-	if !reconfig && len(rulePrefixes) > 0 {
-		if vErr := ValidatePrefixRule(rulePrefixes); vErr != nil {
-			fmt.Println(ui.ErrorMessage(fmt.Sprintf("Invalid tag prefix rule in local git config (%s=%q): %v. Run with -c/--reconfig to update it.", configKey, rawRule, vErr)))
-			os.Exit(1)
-		}
-	}
-	if reconfig || len(rulePrefixes) == 0 {
-		configured, ok, cfgErr := configureRepoRule(gitClient, configKey, localTags, rulePrefixes, prodMode)
+	if reconfig || !hasCfg {
+		configured, ok, cfgErr := configureRepoTagConfig(gitClient, localTags)
 		if cfgErr != nil {
 			if errors.Is(cfgErr, ui.ErrNonInteractiveTTY) {
-				fmt.Println(ui.ErrorMessage(fmt.Sprintf("Cannot configure %s tag rule interactively without a terminal (TTY). Configure it via `git config --local %s <prefixes>` or run in an interactive terminal.", EnvLabel(prodMode), configKey)))
+				fmt.Println(ui.ErrorMessage(fmt.Sprintf("Cannot configure tag environments interactively without a terminal (TTY). Configure `%s` in .git/config or run in an interactive terminal.", LocalConfigTagConfigKey)))
 			} else {
-				fmt.Println(ui.ErrorMessage(fmt.Sprintf("Failed to configure tag rule: %v", cfgErr)))
+				fmt.Println(ui.ErrorMessage(fmt.Sprintf("Failed to configure tag environments: %v", cfgErr)))
 			}
 			os.Exit(1)
 		}
 		if !ok {
 			return
 		}
-		rulePrefixes = configured
+		repoCfg = configured
 	}
 
-	// 5. Compute base version across all prefixes in the active rule
-	details, baseVer := ComputeBaseVersion(localTags, rulePrefixes)
-
-	formattedRule := make([]string, 0, len(rulePrefixes))
-	for _, p := range rulePrefixes {
-		formattedRule = append(formattedRule, p+"*")
+	// 5. Select target environment or group via UI
+	targetLabel, activePatterns, ok, selErr := selectTargetPatterns(repoCfg)
+	if selErr != nil {
+		if errors.Is(selErr, ui.ErrNonInteractiveTTY) {
+			fmt.Println(ui.ErrorMessage("Cannot select target environment interactively without a terminal (TTY)."))
+		} else {
+			fmt.Println(ui.ErrorMessage(fmt.Sprintf("Failed to select target environment: %v", selErr)))
+		}
+		os.Exit(1)
 	}
+	if !ok {
+		return
+	}
+
+	// 6. Compute base version across all patterns in the selected target
+	details, baseVer := ComputeBaseVersionForPatterns(localTags, activePatterns)
 
 	fmt.Println("")
-	fmt.Printf("%s %s [%s] %s\n",
+	fmt.Printf("%s %s %s [%s] %s\n",
 		ui.BlueStyle().Render(strings.TrimSpace(ui.InfoIcon)),
-		ui.BoldStyle.Render("Project Rule:"),
-		ui.CyanStyle().Render(strings.Join(formattedRule, ", ")),
-		ui.GrayStyle().Render("(use -c/--reconfig to change)"),
+		ui.BoldStyle.Render("Target:"),
+		ui.CyanStyle().Bold(true).Render(targetLabel),
+		ui.CyanStyle().Render(strings.Join(activePatterns, ", ")),
+		ui.GrayStyle().Render("(use -rc/--reconfig to change)"),
 	)
 	for _, d := range details {
-		paddedPrefix := ui.CyanStyle().Render(fmt.Sprintf("%-12s", d.Prefix+"*:"))
+		paddedPattern := ui.CyanStyle().Render(fmt.Sprintf("%-18s", d.Prefix+":"))
 		if d.Found {
 			fmt.Printf("%s Latest %s %s (%s)\n",
 				ui.TagIcon,
-				paddedPrefix,
+				paddedPattern,
 				ui.YellowStyle().Render(d.LatestTag),
 				ui.GrayStyle().Render(d.Version.String()),
 			)
 		} else {
 			fmt.Printf("%s Latest %s %s\n",
 				ui.TagIcon,
-				paddedPrefix,
+				paddedPattern,
 				ui.GrayStyle().Render("None"),
 			)
 		}
@@ -188,44 +187,6 @@ func runTagDevStg() {
 		ui.BoldStyle.Render("Base version:"),
 		ui.GreenStyle().Bold(true).Render(baseVer.String()),
 	)
-
-	// 6. Apply --pick subset selection (this run only, never modifies .git/config)
-	activePrefixes := rulePrefixes
-	if pickMode {
-		if len(rulePrefixes) == 1 {
-			fmt.Println(ui.InfoMessage(fmt.Sprintf("Active rule has only 1 prefix (%s); using it directly.", rulePrefixes[0]+"*")))
-		} else {
-			pickOpts := make([]string, 0, len(rulePrefixes))
-			for _, p := range rulePrefixes {
-				pickOpts = append(pickOpts, p+"*")
-			}
-			fmt.Println("")
-			pickedFlags, pickErr := ui.MultiChoose("Select prefixes to tag for this run:", pickOpts, make([]bool, len(pickOpts)), 0)
-			if pickErr != nil {
-				if errors.Is(pickErr, ui.ErrSelectionCanceled) {
-					fmt.Println(ui.WarningMessage("Prefix selection cancelled."))
-					return
-				}
-				if errors.Is(pickErr, ui.ErrNonInteractiveTTY) {
-					fmt.Println(ui.ErrorMessage("Cannot use -p/--pick interactively without a terminal (TTY). Omit -p/--pick to tag all configured prefixes or run in an interactive terminal."))
-				} else {
-					fmt.Println(ui.ErrorMessage(fmt.Sprintf("Failed to select prefixes: %v", pickErr)))
-				}
-				os.Exit(1)
-			}
-			subset := make([]string, 0, len(rulePrefixes))
-			for i, checked := range pickedFlags {
-				if checked {
-					subset = append(subset, rulePrefixes[i])
-				}
-			}
-			if len(subset) == 0 {
-				fmt.Println(ui.WarningMessage("No prefixes selected for this run. Cancelling."))
-				return
-			}
-			activePrefixes = subset
-		}
-	}
 
 	// 7. Determine target version (flags or interactive bump + custom semver)
 	newVer, incType, ok, verErr := resolveTargetVersion(baseVer)
@@ -272,7 +233,7 @@ func runTagDevStg() {
 	}
 
 	// 9. Atomic pre-flight check across ALL target tags on BOTH local and remote
-	targetTags := BuildTargetTags(activePrefixes, newVer)
+	targetTags := BuildTargetTags(activePatterns, newVer)
 
 	var remoteTags map[string]bool
 	if hasOrigin {
@@ -310,7 +271,7 @@ func runTagDevStg() {
 		}
 
 		missing := MissingTagsOnly(statuses)
-		nextVer, nextTags, nextErr := NextAvailablePatchVersion(activePrefixes, newVer, gitClient.TagExistsLocally, remoteTags)
+		nextVer, nextTags, nextErr := NextAvailablePatchVersion(activePatterns, newVer, gitClient.TagExistsLocally, remoteTags)
 
 		recoveryOpts := make([]string, 0, 3)
 		if nextErr == nil {
@@ -401,132 +362,216 @@ func runTagDevStg() {
 	}
 }
 
-func configureRepoRule(gitClient internalgit.Client, configKey string, localTags []string, existingRule []string, isProd bool) ([]string, bool, error) {
-	validExisting := make([]string, 0, len(existingRule))
-	for _, p := range existingRule {
-		if ValidatePrefix(p) == nil {
-			validExisting = append(validExisting, p)
-		} else {
-			fmt.Println(ui.WarningMessage(fmt.Sprintf("Ignoring invalid saved prefix %q during reconfiguration.", p)))
-		}
-	}
+func configureRepoTagConfig(gitClient internalgit.Client, localTags []string) (RepoTagConfig, bool, error) {
+	detected := DetectTagEnvironments(localTags)
+	envNames := SortedEnvNames(detected)
 
-	detected := DiscoverTagPrefixes(localTags)
-	presets, loadErr := config.LoadTagPresets()
-	if loadErr != nil {
-		fmt.Println(ui.WarningMessage(fmt.Sprintf("Could not read global tag presets (%v); using defaults.", loadErr)))
-	}
-
-	customLabel := fmt.Sprintf("%s Enter custom prefix...", ui.PlusIcon)
-	menuItems := BuildDiscoveryMenuItems(detected, presets, validExisting, isProd, customLabel)
-
-	labels := make([]string, 0, len(menuItems))
-	preselected := make([]bool, 0, len(menuItems))
-	for _, item := range menuItems {
-		labels = append(labels, item.Label)
-		preselected = append(preselected, item.Preselected)
-	}
-
-	var title string
-	if len(validExisting) > 0 {
-		title = fmt.Sprintf("%s Reconfigure %s tag prefixes:", ui.SearchIcon, EnvLabel(isProd))
-	} else if len(detected) > 0 {
-		title = fmt.Sprintf("%s No %s rule configured. Detected prefixes in repo:", ui.SearchIcon, EnvLabel(isProd))
-	} else {
-		title = fmt.Sprintf("%s No %s rule configured. Select tag prefixes:", ui.SearchIcon, EnvLabel(isProd))
+	fmt.Println("")
+	fmt.Printf("%s %s\n",
+		ui.SearchIcon,
+		ui.BoldStyle.Render(fmt.Sprintf("Detected %d environment(s) from repository tags:", len(envNames))),
+	)
+	for _, env := range envNames {
+		fmt.Printf("  %s %s: %s\n",
+			ui.BulletIcon,
+			ui.CyanStyle().Bold(true).Render(env),
+			ui.YellowStyle().Render(strings.Join(detected.Environments[env], ", ")),
+		)
 	}
 
 	fmt.Println("")
-	selectedFlags, err := ui.MultiChoose(title, labels, preselected, 0)
+	confirmChoice, err := ui.ChooseWithDefault("Is this environment configuration correct?", []string{"Yes", "Not correct", "Quit"}, 0)
 	if err != nil {
-		if errors.Is(err, ui.ErrSelectionCanceled) {
-			fmt.Println(ui.WarningMessage("Tag rule configuration cancelled."))
-			return nil, false, nil
-		}
-		return nil, false, err
+		return RepoTagConfig{}, false, err
+	}
+	if confirmChoice == "" || confirmChoice == "Quit" {
+		fmt.Println(ui.WarningMessage("Configuration cancelled."))
+		return RepoTagConfig{}, false, nil
 	}
 
-	chosenPrefixes := make([]string, 0, len(menuItems))
-	wantsCustom := false
-	for i, checked := range selectedFlags {
-		if !checked {
-			continue
-		}
-		if menuItems[i].IsCustom {
-			wantsCustom = true
-			continue
-		}
-		chosenPrefixes = append(chosenPrefixes, menuItems[i].Prefix)
-	}
-
-	if wantsCustom {
-		customPrefixes, ok, customErr := promptCustomPrefixes()
-		if customErr != nil {
-			return nil, false, customErr
+	cfg := detected
+	if confirmChoice == "Not correct" {
+		editedCfg, ok, tsErr := editConfigViaTSFile(gitClient, detected)
+		if tsErr != nil {
+			return RepoTagConfig{}, false, tsErr
 		}
 		if !ok {
-			if len(chosenPrefixes) == 0 {
-				fmt.Println(ui.WarningMessage("Custom prefix input cancelled."))
-				return nil, false, nil
-			}
-			fmt.Println(ui.WarningMessage("Custom prefix input cancelled; continuing with selected presets."))
-		} else {
-			_, learned, learnErr := config.LearnTagPresets(isProd, customPrefixes...)
-			if learnErr != nil {
-				fmt.Println(ui.WarningMessage(fmt.Sprintf("Could not persist learned presets: %v", learnErr)))
-			} else if learned {
-				fmt.Println(ui.InfoMessage(fmt.Sprintf("Learned new preset(s) into ~/.minhthetus-cli/%s: %s", config.TagPresetsFilename, strings.Join(customPrefixes, ", "))))
-			}
-			chosenPrefixes = append(chosenPrefixes, customPrefixes...)
+			return RepoTagConfig{}, false, nil
 		}
+		cfg = editedCfg
 	}
 
-	normalized := ParsePrefixRule(strings.Join(chosenPrefixes, ","))
-	if len(normalized) == 0 {
-		fmt.Println(ui.WarningMessage("No tag prefixes selected. Configuration cancelled."))
-		return nil, false, nil
-	}
-	if vErr := ValidatePrefixRule(normalized); vErr != nil {
-		return nil, false, vErr
-	}
-
-	ruleCSV := FormatPrefixRule(normalized)
-	if err := gitClient.SetLocalConfig(configKey, ruleCSV); err != nil {
-		return nil, false, err
+	if len(NonProdEnvNames(cfg)) >= 2 && len(cfg.Groups) == 0 {
+		groupedCfg, ok, grpErr := promptNonProdGroups(cfg)
+		if grpErr != nil {
+			return RepoTagConfig{}, false, grpErr
+		}
+		if !ok {
+			return RepoTagConfig{}, false, nil
+		}
+		cfg = groupedCfg
 	}
 
-	fmt.Println(ui.SuccessMessage(fmt.Sprintf("Saved %s rule (%s = %s)", EnvLabel(isProd), configKey, ruleCSV)))
-	return normalized, true, nil
+	encoded, err := MarshalRepoTagConfig(cfg)
+	if err != nil {
+		return RepoTagConfig{}, false, err
+	}
+	if err := gitClient.SetLocalConfig(LocalConfigTagConfigKey, encoded); err != nil {
+		return RepoTagConfig{}, false, err
+	}
+
+	fmt.Println(ui.SuccessMessage(fmt.Sprintf("Saved tag configuration to .git/config (%s)", LocalConfigTagConfigKey)))
+	return cfg, true, nil
 }
 
-func promptCustomPrefixes() ([]string, bool, error) {
+func editConfigViaTSFile(gitClient internalgit.Client, guessed RepoTagConfig) (RepoTagConfig, bool, error) {
+	gitDir, err := gitClient.Run("rev-parse", "--git-dir")
+	if err != nil || strings.TrimSpace(gitDir) == "" {
+		gitDir = ".git"
+	}
+	absGitDir, absErr := filepath.Abs(strings.TrimSpace(gitDir))
+	if absErr == nil {
+		gitDir = absGitDir
+	}
+	tsPath := filepath.Join(gitDir, TSConfigFileName)
+
+	if writeErr := os.WriteFile(tsPath, []byte(RenderTSConfig(guessed)), 0644); writeErr != nil {
+		return RepoTagConfig{}, false, fmt.Errorf("failed to create %s: %w", tsPath, writeErr)
+	}
+	defer os.Remove(tsPath)
+
+	fmt.Println("")
+	fmt.Println(ui.InfoMessage("Created temporary config file for editing:"))
+	fmt.Printf("  %s\n", ui.CyanStyle().Underline(true).Render(tsPath))
+	fmt.Println(ui.GrayStyle().Render("  Edit and save the .ts file in your editor, then select \"Updated\" below."))
+
 	for {
-		raw, err := ui.Input("Enter custom tag prefix(es), comma-separated (e.g. uat-v)", "")
-		if errors.Is(err, ui.ErrInputCanceled) {
-			return nil, false, nil
+		fmt.Println("")
+		choice, chooseErr := ui.ChooseWithDefault("Confirm after updating the .ts file:", []string{"Updated", "Quit"}, 0)
+		if chooseErr != nil {
+			return RepoTagConfig{}, false, chooseErr
 		}
-		if err != nil {
-			return nil, false, err
+		if choice == "" || choice == "Quit" {
+			fmt.Println(ui.WarningMessage("Configuration cancelled."))
+			return RepoTagConfig{}, false, nil
 		}
 
-		parsed := ParsePrefixRule(raw)
-		if len(parsed) == 0 {
-			fmt.Println(ui.ErrorMessage("Prefix cannot be empty. Press Esc to cancel."))
+		raw, readErr := os.ReadFile(tsPath)
+		if readErr != nil {
+			fmt.Println(ui.ErrorMessage(fmt.Sprintf("Failed to read %s: %v", tsPath, readErr)))
 			continue
 		}
+		parsed, parseErr := ParseTSConfig(string(raw))
+		if parseErr != nil {
+			fmt.Println(ui.ErrorMessage(fmt.Sprintf("Config error: %v. Fix the .ts file and select \"Updated\" again.", parseErr)))
+			continue
+		}
+		return parsed, true, nil
+	}
+}
 
-		valid := true
-		for _, p := range parsed {
-			if vErr := ValidatePrefix(p); vErr != nil {
-				fmt.Println(ui.ErrorMessage(vErr.Error()))
-				valid = false
-				break
+func promptNonProdGroups(cfg RepoTagConfig) (RepoTagConfig, bool, error) {
+	nonProd := NonProdEnvNames(cfg)
+	fmt.Println("")
+	fmt.Println(ui.InfoMessage(fmt.Sprintf("Detected %d non-prod environments (%s).", len(nonProd), strings.Join(nonProd, ", "))))
+	choice, err := ui.ChooseWithDefault("Group non-prod environments to tag together in one run?", []string{
+		"Yes, create a group",
+		"No, keep all separate",
+	}, 0)
+	if err != nil {
+		return cfg, false, err
+	}
+	if choice == "" {
+		fmt.Println(ui.WarningMessage("Configuration cancelled."))
+		return cfg, false, nil
+	}
+	if strings.HasPrefix(choice, "No") {
+		return cfg, true, nil
+	}
+
+	if cfg.Groups == nil {
+		cfg.Groups = make(map[string][]string)
+	}
+
+	for {
+		fmt.Println("")
+		selectedFlags, multiErr := ui.MultiChoose("Select environments to group together:", nonProd, make([]bool, len(nonProd)), 0)
+		if multiErr != nil {
+			if errors.Is(multiErr, ui.ErrSelectionCanceled) {
+				fmt.Println(ui.WarningMessage("Group creation skipped."))
+				return cfg, true, nil
+			}
+			return cfg, false, multiErr
+		}
+
+		members := make([]string, 0, len(nonProd))
+		for i, checked := range selectedFlags {
+			if checked {
+				members = append(members, nonProd[i])
 			}
 		}
-		if valid {
-			return parsed, true, nil
+		if len(members) < 2 {
+			fmt.Println(ui.WarningMessage("Select at least 2 environments to form a group (or skip)."))
+		} else {
+			defaultName := strings.Join(members, " + ")
+			enteredName, inputErr := ui.Input(fmt.Sprintf("Group name (default: %s)", defaultName), "")
+			if errors.Is(inputErr, ui.ErrInputCanceled) {
+				fmt.Println(ui.WarningMessage("Group creation skipped."))
+				return cfg, true, nil
+			}
+			if inputErr != nil {
+				return cfg, false, inputErr
+			}
+			groupName := strings.TrimSpace(enteredName)
+			if groupName == "" {
+				groupName = defaultName
+			}
+			cfg.Groups[groupName] = members
+			fmt.Println(ui.SuccessMessage(fmt.Sprintf("Added group %q -> [%s]", groupName, strings.Join(members, ", "))))
+		}
+
+		moreChoice, moreErr := ui.ChooseWithDefault("Add another group?", []string{"Done", "Add another group"}, 0)
+		if moreErr != nil {
+			return cfg, false, moreErr
+		}
+		if moreChoice == "" || moreChoice == "Done" {
+			break
 		}
 	}
+
+	return cfg, true, nil
+}
+
+func selectTargetPatterns(cfg RepoTagConfig) (string, []string, bool, error) {
+	opts := BuildTargetOptions(cfg)
+	if len(opts) == 0 {
+		return "", nil, false, fmt.Errorf("no environments configured")
+	}
+	if len(opts) == 1 {
+		return opts[0].Display, opts[0].Patterns, true, nil
+	}
+
+	labels := make([]string, 0, len(opts))
+	for _, o := range opts {
+		labels = append(labels, o.Label)
+	}
+
+	fmt.Println("")
+	chosen, err := ui.ChooseWithDefault("Select target environment / group:", labels, 0)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if chosen == "" {
+		fmt.Println(ui.WarningMessage("Tagging cancelled."))
+		return "", nil, false, nil
+	}
+
+	for _, o := range opts {
+		if o.Label == chosen {
+			return o.Display, o.Patterns, true, nil
+		}
+	}
+	return "", nil, false, fmt.Errorf("unexpected target selection %q", chosen)
 }
 
 func resolveTargetVersion(baseVer SemVer) (SemVer, string, bool, error) {

@@ -86,21 +86,22 @@ func TestDiscoverTagPrefixes(t *testing.T) {
 		"v12.3.4",
 		"app2-v1.2.3",
 		"v2-qc-v1.0.0",
-		"1.0.0",           // bare semver -> empty prefix skipped
-		"qc-v1.0.0-beta",  // pre-release suffix -> ignored
+		"1.0.0",           // bare semver -> mapped to config.NoPrefixToken
+		"qc-v1.0.0-beta",  // pre-release suffix -> still lower than qc-v1.1.0
 		"release/v1.0.0",  // slash -> ignored
 		"legacy-tag",      // non-semver -> ignored
 	}
 
 	got := DiscoverTagPrefixes(tags)
 	want := map[string]string{
-		"app2-v":    "app2-v1.2.3",
-		"qc-cicd-v": "qc-cicd-v1.0.0",
-		"qc-v":      "qc-v1.1.0",
-		"release-v": "release-v1.10.0",
-		"stg-v":     "stg-v1.1.0",
-		"v":         "v12.3.4",
-		"v2-qc-v":   "v2-qc-v1.0.0",
+		config.NoPrefixToken: "1.0.0",
+		"app2-v":             "app2-v1.2.3",
+		"qc-cicd-v":          "qc-cicd-v1.0.0",
+		"qc-v":               "qc-v1.1.0",
+		"release-v":          "release-v1.10.0",
+		"stg-v":              "stg-v1.1.0",
+		"v":                  "v12.3.4",
+		"v2-qc-v":            "v2-qc-v1.0.0",
 	}
 
 	if len(got) != len(want) {
@@ -126,6 +127,58 @@ func TestFindLatestTagForPrefix_AnchoredDigitsInPrefix(t *testing.T) {
 	tagV2, verV2, foundV2 := FindLatestTagForPrefix(tags, "v2-qc-v")
 	if !foundV2 || tagV2 != "v2-qc-v1.2.0" || verV2.String() != "1.2.0" {
 		t.Fatalf("prefix 'v2-qc-v' got (%q, %v, %v), want ('v2-qc-v1.2.0', 1.2.0, true)", tagV2, verV2, foundV2)
+	}
+}
+
+func TestTagVariantsAndNoPrefix(t *testing.T) {
+	// 1. Suffix variants (-rebuild, -rebuild2) and 4-part versions (v8.5.4.1)
+	variantTags := []string{
+		"v1.2.3-rebuild",
+		"v1.3.4-rebuild2",
+		"v8.5.4",
+		"v8.5.4.1",
+		"stg-v1.2.3-rebuild",
+		"stg-v1.2.3-rebuild2",
+		"1.2.3",
+		"1.2.3-rebuild",
+		"2.0.0.1",
+	}
+
+	discovered := DiscoverTagPrefixes(variantTags)
+	wantDiscovered := map[string]string{
+		"v":                  "v8.5.4.1",
+		"stg-v":              "stg-v1.2.3-rebuild2",
+		config.NoPrefixToken: "2.0.0.1",
+	}
+	if len(discovered) != len(wantDiscovered) {
+		t.Fatalf("DiscoverTagPrefixes returned %d prefixes (%+v), want %d", len(discovered), discovered, len(wantDiscovered))
+	}
+	for _, d := range discovered {
+		if wantDiscovered[d.Prefix] != d.LatestTag {
+			t.Errorf("prefix %q latest = %q, want %q", d.Prefix, d.LatestTag, wantDiscovered[d.Prefix])
+		}
+	}
+
+	// 2. FindLatestTagForPrefix with suffixes & 4-part versions
+	tagV, verV, okV := FindLatestTagForPrefix([]string{"v1.2.3-rebuild", "v1.3.4-rebuild2"}, "v")
+	if !okV || tagV != "v1.3.4-rebuild2" || verV.String() != "1.3.4" {
+		t.Fatalf("got (%q, %v, %v), want ('v1.3.4-rebuild2', 1.3.4, true)", tagV, verV, okV)
+	}
+
+	tag4, ver4, ok4 := FindLatestTagForPrefix([]string{"v8.5.4", "v8.5.4.1"}, "v")
+	if !ok4 || tag4 != "v8.5.4.1" || ver4.String() != "8.5.4" {
+		t.Fatalf("got (%q, %v, %v), want ('v8.5.4.1', 8.5.4, true)", tag4, ver4, ok4)
+	}
+
+	// 3. Bare SemVer (NoPrefixToken) resolution & BuildTargetTags
+	tagBare, verBare, okBare := FindLatestTagForPrefix([]string{"v9.9.9", "1.2.3", "1.2.4-rebuild"}, config.NoPrefixToken)
+	if !okBare || tagBare != "1.2.4-rebuild" || verBare.String() != "1.2.4" {
+		t.Fatalf("bare got (%q, %v, %v), want ('1.2.4-rebuild', 1.2.4, true)", tagBare, verBare, okBare)
+	}
+
+	targetTags := BuildTargetTags([]string{config.NoPrefixToken, "v"}, SemVer{1, 2, 5})
+	if !reflect.DeepEqual(targetTags, []string{"1.2.5", "v1.2.5"}) {
+		t.Fatalf("BuildTargetTags = %v, want [1.2.5 v1.2.5]", targetTags)
 	}
 }
 
@@ -159,7 +212,7 @@ func TestRuleParsingAndValidation(t *testing.T) {
 		t.Fatalf("FormatPrefixRule = %q, want 'qc-v,stg-v'", formatted)
 	}
 
-	for _, valid := range []string{"qc-v", "stg_v", "qc-cicd-v", "v", "app2-v", "2fast-v"} {
+	for _, valid := range []string{"qc-v", "stg_v", "qc-cicd-v", "v", "app2-v", "2fast-v", config.NoPrefixToken} {
 		if err := ValidatePrefix(valid); err != nil {
 			t.Errorf("ValidatePrefix(%q) unexpected error: %v", valid, err)
 		}
@@ -263,9 +316,14 @@ func TestPreFlightConflictResolution(t *testing.T) {
 }
 
 func TestTagDevStgCobraFlagsAndCompletion(t *testing.T) {
-	for _, flagName := range []string{"patch", "minor", "major", "message", "reconfig", "pick", "prod"} {
+	for _, flagName := range []string{"patch", "minor", "major", "message", "reconfig"} {
 		if TagDevStgCmd.Flags().Lookup(flagName) == nil {
 			t.Fatalf("expected flag --%s to be registered", flagName)
+		}
+	}
+	for _, removedFlag := range []string{"pick", "prod"} {
+		if TagDevStgCmd.Flags().Lookup(removedFlag) != nil {
+			t.Fatalf("expected flag --%s to be removed", removedFlag)
 		}
 	}
 
@@ -301,9 +359,107 @@ func TestTagDevStgCobraFlagsAndCompletion(t *testing.T) {
 		t.Fatalf("expected ShellCompDirectiveNoFileComp")
 	}
 	compJoined := strings.Join(completions, ",")
-	for _, expected := range []string{"--reconfig", "--pick", "--prod", "--patch", "--minor", "--major", "--message"} {
+	for _, expected := range []string{"-rc", "--reconfig", "--patch", "--minor", "--major", "--message"} {
 		if !strings.Contains(compJoined, expected) {
 			t.Errorf("expected ValidArgsFunction completions to include %s, got %v", expected, completions)
 		}
+	}
+}
+
+func TestPatternMatchingAndTSConfig(t *testing.T) {
+	// 1. Substring pattern "v{{version}}-qc"
+	for _, match := range []string{"v1.2.0-qc", "abcv1.2.0-qc-rebuild12", "pre-v1.2.0-qc-post"} {
+		ver, _, _, ok := MatchTagWithPattern(match, "v{{version}}-qc")
+		if !ok || ver.String() != "1.2.0" {
+			t.Fatalf("expected %q to match v{{version}}-qc as 1.2.0, got ok=%v ver=%v", match, ok, ver)
+		}
+	}
+	for _, noMatch := range []string{"v1.2.0", "stg-v1.2.0", "1.2.0-qc"} {
+		if _, _, _, ok := MatchTagWithPattern(noMatch, "v{{version}}-qc"); ok {
+			t.Fatalf("expected %q NOT to match v{{version}}-qc", noMatch)
+		}
+	}
+
+	// 2. Prefix pattern "v{{version}}"
+	if ver, rev, _, ok := MatchTagWithPattern("v8.5.4.1", "v{{version}}"); !ok || ver.String() != "8.5.4" || rev != 1 {
+		t.Fatalf("expected v8.5.4.1 to match v{{version}}, got ok=%v ver=%v rev=%d", ok, ver, rev)
+	}
+	if _, _, _, ok := MatchTagWithPattern("stg-v1.2.3", "v{{version}}"); ok {
+		t.Fatalf("expected stg-v1.2.3 NOT to match v{{version}}")
+	}
+
+	// 3. Bare pattern "{{version}}"
+	if ver, _, _, ok := MatchTagWithPattern("1.2.3-rebuild", "{{version}}"); !ok || ver.String() != "1.2.3" {
+		t.Fatalf("expected 1.2.3-rebuild to match {{version}}, got ok=%v ver=%v", ok, ver)
+	}
+	if _, _, _, ok := MatchTagWithPattern("v1.2.3", "{{version}}"); ok {
+		t.Fatalf("expected v1.2.3 NOT to match {{version}}")
+	}
+
+	// 4. DetectTagEnvironments across multiple non-prod + prod tags
+	detected := DetectTagEnvironments([]string{
+		"qc-v1.0.0",
+		"stg-v1.1.0",
+		"loadtest-v0.5.0",
+		"v1.2.0-rebuild",
+	})
+	if len(detected.Environments) != 4 {
+		t.Fatalf("expected 4 environments, got %+v", detected.Environments)
+	}
+	if !reflect.DeepEqual(detected.Environments["prod"], []string{"v{{version}}"}) {
+		t.Fatalf("unexpected prod patterns: %v", detected.Environments["prod"])
+	}
+
+	// 5. RenderTSConfig + ParseTSConfig round-trip + JS syntax tolerance
+	detected.Groups = map[string][]string{"qc + staging": {"qc", "staging"}}
+	tsText := RenderTSConfig(detected)
+	parsed, err := ParseTSConfig(tsText)
+	if err != nil {
+		t.Fatalf("ParseTSConfig failed on rendered output: %v\n%s", err, tsText)
+	}
+	if !reflect.DeepEqual(parsed.Groups, detected.Groups) {
+		t.Fatalf("parsed groups = %v, want %v", parsed.Groups, detected.Groups)
+	}
+
+	customTS := `
+	// User edited config
+	export const config = {
+	  environments: {
+	    sandbox: ['v{{version}}-qc',],
+	    staging: ['stg-v{{version}}'],
+	    prod: ['{{version}}'],
+	  },
+	  groups: {
+	    'non-prod': ['sandbox', 'staging',],
+	  },
+	};
+	`
+	parsedCustom, err := ParseTSConfig(customTS)
+	if err != nil {
+		t.Fatalf("ParseTSConfig failed on custom TS: %v", err)
+	}
+	if !reflect.DeepEqual(parsedCustom.Environments["sandbox"], []string{"v{{version}}-qc"}) {
+		t.Fatalf("unexpected custom sandbox patterns: %v", parsedCustom.Environments["sandbox"])
+	}
+
+	// 6. BuildTargetOptions ordering: ungrouped (prod first) -> groups -> grouped envs at the end
+	orderedOpts := BuildTargetOptions(RepoTagConfig{
+		Environments: map[string][]string{
+			"prod":     {"v{{version}}"},
+			"sandbox":  {"qc-v{{version}}"},
+			"staging":  {"stg-v{{version}}"},
+			"loadtest": {"loadtest-v{{version}}"},
+		},
+		Groups: map[string][]string{
+			"sandbox + staging": {"sandbox", "staging"},
+		},
+	})
+	gotDisplays := make([]string, 0, len(orderedOpts))
+	for _, o := range orderedOpts {
+		gotDisplays = append(gotDisplays, o.Display)
+	}
+	wantDisplays := []string{"prod", "loadtest", "sandbox + staging", "sandbox", "staging"}
+	if !reflect.DeepEqual(gotDisplays, wantDisplays) {
+		t.Fatalf("BuildTargetOptions order = %v, want %v", gotDisplays, wantDisplays)
 	}
 }

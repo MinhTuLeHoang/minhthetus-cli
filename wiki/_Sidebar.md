@@ -15,7 +15,7 @@
 * [[Git-Rebase-Master]]
 * [[Git-Rename-Branch]]
 * [[Git-Sync-Branch]]
-* [[Git-Tag-Dev-Stg]]
+* [[Git-Tag-Auto]]
 * [[Git-Tree]]
 
 ### 🌐 Web Subcommands

@@ -70,6 +70,18 @@ func Execute() {
 	rootCmd.SilenceErrors = true
 	rootCmd.SilenceUsage = true
 
+	// Normalize multi-letter -rc flag for `git tag-auto` (and alias `tag-dev-stg`) before Cobra/pflag parses it.
+	for _, arg := range os.Args {
+		if arg == "tag-auto" || arg == "tag-dev-stg" {
+			for i, a := range os.Args {
+				if a == "-rc" {
+					os.Args[i] = "--reconfig"
+				}
+			}
+			break
+		}
+	}
+
 	err := rootCmd.Execute()
 	if err != nil {
 		fmt.Println(ui.ErrorMessage(err.Error()))

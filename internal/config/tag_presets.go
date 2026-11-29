@@ -10,6 +10,9 @@ import (
 // TagPresetsFilename is the filename under ~/.minhthetus-cli/ storing global tag prefix presets.
 const TagPresetsFilename = "git-tag-presets.json"
 
+// NoPrefixToken is the sentinel prefix stored in config/presets to represent bare SemVer tags (e.g. "1.2.3").
+const NoPrefixToken = "(none)"
+
 // ErrTagPresetsCorrupted indicates that git-tag-presets.json could not be parsed and defaults were returned.
 var ErrTagPresetsCorrupted = errors.New("corrupted tag presets configuration")
 

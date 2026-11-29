@@ -192,7 +192,7 @@ func TestTagDevStgCLI_NonTTYExitsOnePromptly(t *testing.T) {
 
 	t.Run("unconfigured_repo_fails_fast_with_exit_1", func(t *testing.T) {
 		repo := initCommittedGitRepo(t)
-		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-dev-stg", "-P", "-m", "test")
+		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-auto", "-P", "-m", "test")
 		if code != 1 {
 			t.Fatalf("expected exit code 1 for unconfigured repo in non-TTY, got %d\noutput:\n%s", code, out)
 		}
@@ -203,9 +203,9 @@ func TestTagDevStgCLI_NonTTYExitsOnePromptly(t *testing.T) {
 
 	t.Run("invalid_git_config_rule_fails_fast_with_reconfig_hint", func(t *testing.T) {
 		repo := initCommittedGitRepo(t)
-		runGitTestHelper(t, repo, "config", "--local", LocalConfigSandboxKey, "-v,qc-v")
+		runGitTestHelper(t, repo, "config", "--local", LocalConfigTagConfigKey, "{broken-json")
 
-		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-dev-stg", "-P", "-m", "test")
+		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-auto", "-P", "-m", "test")
 		if code != 1 {
 			t.Fatalf("expected exit code 1 for invalid .git/config rule, got %d\noutput:\n%s", code, out)
 		}
@@ -214,11 +214,22 @@ func TestTagDevStgCLI_NonTTYExitsOnePromptly(t *testing.T) {
 		}
 	})
 
+	t.Run("rc_flag_triggers_reconfig_without_pflag_error", func(t *testing.T) {
+		repo := initCommittedGitRepo(t)
+		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-auto", "-rc")
+		if code != 1 {
+			t.Fatalf("expected exit code 1 in non-TTY for -rc, got %d\noutput:\n%s", code, out)
+		}
+		if strings.Contains(out, "unknown shorthand flag") {
+			t.Fatalf("did not expect pflag shorthand error for -rc, got:\n%s", out)
+		}
+	})
+
 	t.Run("missing_bump_flag_in_non_tty_exits_1", func(t *testing.T) {
 		repo := initCommittedGitRepo(t)
 		runGitTestHelper(t, repo, "config", "--local", LocalConfigSandboxKey, "qc-v")
 
-		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-dev-stg", "-m", "test")
+		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-auto", "-m", "test")
 		if code != 1 {
 			t.Fatalf("expected exit code 1 when bump flag missing in non-TTY, got %d\noutput:\n%s", code, out)
 		}
@@ -231,7 +242,7 @@ func TestTagDevStgCLI_NonTTYExitsOnePromptly(t *testing.T) {
 		repo := initCommittedGitRepo(t)
 		runGitTestHelper(t, repo, "config", "--local", LocalConfigSandboxKey, "qc-v")
 
-		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-dev-stg", "-P")
+		code, out := runCLICmd(t, binPath, repo, baseEnv, "git", "tag-auto", "-P")
 		if code != 1 {
 			t.Fatalf("expected exit code 1 when -m missing in non-TTY, got %d\noutput:\n%s", code, out)
 		}
@@ -292,7 +303,7 @@ func TestTagDevStgCLI_NonTTYExitsOnePromptly(t *testing.T) {
 			"MINHTHETUS_SHIM_MARKER":   markerPath,
 		}
 
-		code, out := runCLICmd(t, binPath, cloneA, shimEnv, "git", "tag-dev-stg", "-P", "-m", "test")
+		code, out := runCLICmd(t, binPath, cloneA, shimEnv, "git", "tag-auto", "-P", "-m", "test")
 		if code != 1 {
 			t.Fatalf("expected exit code 1 on pre-flight conflict in non-TTY, got %d\noutput:\n%s", code, out)
 		}

@@ -20,7 +20,7 @@ Use the sidebar on the right or the links below to explore specific features:
 *   [[Git-Rebase-Master]]: Rebase current branch onto master and force push if successful, or abort on conflict.
 *   [[Git-Rename-Branch]]: Safely rename the current Git branch both locally and on the remote origin.
 *   [[Git-Sync-Branch]]: Keep local branches fully in sync with remote.
-*   [[Git-Tag-Dev-Stg]]: Manage dynamic deployment tags for sandbox, staging, and production.
+*   [[Git-Tag-Auto]]: Automatically detect environments, configure tag patterns, validate, and push deployment tags (`git tag-auto`).
 *   [[Git-Tree]]: Visualize commit graph or open project in SourceTree.
 
 ### Web Tools

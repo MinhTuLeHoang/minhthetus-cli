@@ -21,7 +21,7 @@ const (
 
 var (
 	strictSemVerRe   = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
-	tagDiscoveryRe   = regexp.MustCompile(`^([a-zA-Z0-9_-]*?v?)(\d+\.\d+\.\d+)$`)
+	tagDiscoveryRe   = regexp.MustCompile(`^([a-zA-Z0-9_-]*?v?)(\d+\.\d+\.\d+)(?:\.(\d+))?(?:[-+]([a-zA-Z0-9._-]+))?$`)
 	validTagPrefixRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 )
 
@@ -110,10 +110,57 @@ type DetectedPrefix struct {
 	Version   SemVer
 }
 
-// DiscoverTagPrefixes scans tag names using `^([a-zA-Z0-9_-]*?v?)(\d+\.\d+\.\d+)$`,
-// skips bare numeric tags (empty prefix), and returns unique prefixes sorted alphabetically with their highest SemVer.
+func parseTagVersionParts(verStr, revStr, suffixStr string) (SemVer, int, string, error) {
+	ver, err := ParseSemVer(verStr)
+	if err != nil {
+		return SemVer{}, 0, "", err
+	}
+	rev := 0
+	if revStr != "" {
+		rev, err = strconv.Atoi(revStr)
+		if err != nil {
+			return SemVer{}, 0, "", fmt.Errorf("invalid revision in tag version: %w", err)
+		}
+	}
+	return ver, rev, suffixStr, nil
+}
+
+// compareTagVersion orders parsed tag versions by Major.Minor.Patch, then 4th numeric revision,
+// then suffix (final release with no suffix ranks above suffixed variants; suffixes compare lexicographically).
+func compareTagVersion(vA SemVer, revA int, sufA string, vB SemVer, revB int, sufB string) int {
+	if c := vA.Compare(vB); c != 0 {
+		return c
+	}
+	if revA != revB {
+		if revA < revB {
+			return -1
+		}
+		return 1
+	}
+	if sufA == sufB {
+		return 0
+	}
+	if sufA == "" {
+		return 1
+	}
+	if sufB == "" {
+		return -1
+	}
+	if sufA < sufB {
+		return -1
+	}
+	return 1
+}
+
+// DiscoverTagPrefixes scans tag names using `^([a-zA-Z0-9_-]*?v?)(\d+\.\d+\.\d+)(?:\.(\d+))?(?:[-+]([a-zA-Z0-9._-]+))?$`,
+// maps bare numeric tags (empty prefix) to config.NoPrefixToken, and returns unique prefixes sorted alphabetically with their highest SemVer.
 func DiscoverTagPrefixes(tags []string) []DetectedPrefix {
-	byPrefix := make(map[string]DetectedPrefix)
+	type detectedEntry struct {
+		item   DetectedPrefix
+		rev    int
+		suffix string
+	}
+	byPrefix := make(map[string]detectedEntry)
 	for _, raw := range tags {
 		tag := strings.TrimSpace(raw)
 		m := tagDiscoveryRe.FindStringSubmatch(tag)
@@ -122,26 +169,29 @@ func DiscoverTagPrefixes(tags []string) []DetectedPrefix {
 		}
 		prefix := m[1]
 		if prefix == "" {
-			// Skip bare semver tags like "1.0.0" to avoid invalid empty rules.
-			continue
+			prefix = config.NoPrefixToken
 		}
-		ver, err := ParseSemVer(m[2])
+		ver, rev, suffix, err := parseTagVersionParts(m[2], m[3], m[4])
 		if err != nil {
 			continue
 		}
 		existing, ok := byPrefix[prefix]
-		if !ok || ver.Compare(existing.Version) > 0 {
-			byPrefix[prefix] = DetectedPrefix{
-				Prefix:    prefix,
-				LatestTag: tag,
-				Version:   ver,
+		if !ok || compareTagVersion(ver, rev, suffix, existing.item.Version, existing.rev, existing.suffix) > 0 {
+			byPrefix[prefix] = detectedEntry{
+				item: DetectedPrefix{
+					Prefix:    prefix,
+					LatestTag: tag,
+					Version:   ver,
+				},
+				rev:    rev,
+				suffix: suffix,
 			}
 		}
 	}
 
 	result := make([]DetectedPrefix, 0, len(byPrefix))
-	for _, item := range byPrefix {
-		result = append(result, item)
+	for _, entry := range byPrefix {
+		result = append(result, entry.item)
 	}
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Prefix < result[j].Prefix
@@ -149,15 +199,21 @@ func DiscoverTagPrefixes(tags []string) []DetectedPrefix {
 	return result
 }
 
-// FindLatestTagForPrefix finds the highest semantic version tag strictly matching `^<QuoteMeta(prefix)>(\d+\.\d+\.\d+)$`.
+// FindLatestTagForPrefix finds the highest semantic version tag matching `^<QuoteMeta(effectivePrefix)>(\d+\.\d+\.\d+)(?:\.(\d+))?(?:[-+]([a-zA-Z0-9._-]+))?$`.
 func FindLatestTagForPrefix(tags []string, prefix string) (string, SemVer, bool) {
 	if prefix == "" {
 		return "", SemVer{}, false
 	}
-	re := regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + `(\d+\.\d+\.\d+)$`)
+	effectivePrefix := prefix
+	if prefix == config.NoPrefixToken {
+		effectivePrefix = ""
+	}
+	re := regexp.MustCompile("^" + regexp.QuoteMeta(effectivePrefix) + `(\d+\.\d+\.\d+)(?:\.(\d+))?(?:[-+]([a-zA-Z0-9._-]+))?$`)
 
 	var bestTag string
 	var bestVer SemVer
+	bestRev := 0
+	bestSuffix := ""
 	found := false
 
 	for _, raw := range tags {
@@ -166,13 +222,15 @@ func FindLatestTagForPrefix(tags []string, prefix string) (string, SemVer, bool)
 		if m == nil {
 			continue
 		}
-		ver, err := ParseSemVer(m[1])
+		ver, rev, suffix, err := parseTagVersionParts(m[1], m[2], m[3])
 		if err != nil {
 			continue
 		}
-		if !found || ver.Compare(bestVer) > 0 {
+		if !found || compareTagVersion(ver, rev, suffix, bestVer, bestRev, bestSuffix) > 0 {
 			bestTag = tag
 			bestVer = ver
+			bestRev = rev
+			bestSuffix = suffix
 			found = true
 		}
 	}
@@ -211,15 +269,26 @@ func ComputeBaseVersion(tags []string, prefixes []string) ([]PrefixLatest, SemVe
 	return details, base
 }
 
-// ValidatePrefix ensures a tag prefix starts with an alphanumeric character and contains only `[a-zA-Z0-9_-]`.
+// ValidatePrefix ensures a tag prefix is either config.NoPrefixToken or starts with an alphanumeric character and contains only `[a-zA-Z0-9_-]`.
 func ValidatePrefix(p string) error {
 	if p == "" {
 		return fmt.Errorf("prefix cannot be empty")
+	}
+	if p == config.NoPrefixToken {
+		return nil
 	}
 	if !validTagPrefixRe.MatchString(p) {
 		return fmt.Errorf("invalid prefix %q: must start with a letter or digit and use only letters, digits, '-' or '_'", p)
 	}
 	return nil
+}
+
+// FormatPrefixDisplay returns a human-readable prefix label for UI output.
+func FormatPrefixDisplay(p string) string {
+	if p == config.NoPrefixToken {
+		return "(no prefix)"
+	}
+	return p + "*"
 }
 
 // ValidatePrefixRule validates every prefix in a parsed rule slice.
@@ -259,12 +328,19 @@ func FormatPrefixRule(prefixes []string) string {
 	return strings.Join(ParsePrefixRule(strings.Join(prefixes, ",")), ",")
 }
 
-// BuildTargetTags produces `<prefix><version>` for every prefix in order.
+// BuildTargetTags produces target tags for every prefix or {{version}} template pattern in order.
 func BuildTargetTags(prefixes []string, ver SemVer) []string {
 	vStr := ver.String()
 	tags := make([]string, 0, len(prefixes))
 	for _, p := range prefixes {
-		tags = append(tags, p+vStr)
+		switch {
+		case strings.Contains(p, VersionPlaceholder):
+			tags = append(tags, FormatTagFromPattern(p, ver))
+		case p == config.NoPrefixToken:
+			tags = append(tags, vStr)
+		default:
+			tags = append(tags, p+vStr)
+		}
 	}
 	return tags
 }
@@ -274,6 +350,7 @@ func IsProdHeuristicPrefix(prefix string) bool {
 	lower := strings.ToLower(prefix)
 	return prefix == "v" ||
 		prefix == "release-v" ||
+		prefix == config.NoPrefixToken ||
 		strings.Contains(lower, "prod") ||
 		strings.Contains(lower, "release")
 }
@@ -319,7 +396,7 @@ func BuildDiscoveryMenuItems(detected []DetectedPrefix, presets config.TagPreset
 		}
 		items = append(items, DiscoveryMenuItem{
 			Prefix:      d.Prefix,
-			Label:       fmt.Sprintf("%s*  (Detected in repo - latest: %s)", d.Prefix, d.LatestTag),
+			Label:       fmt.Sprintf("%s  (Detected in repo - latest: %s)", FormatPrefixDisplay(d.Prefix), d.LatestTag),
 			Preselected: preselected,
 		})
 	}
@@ -332,7 +409,7 @@ func BuildDiscoveryMenuItems(detected []DetectedPrefix, presets config.TagPreset
 			seen[p] = true
 			items = append(items, DiscoveryMenuItem{
 				Prefix:      p,
-				Label:       fmt.Sprintf("%s*  (%s)", p, kind),
+				Label:       fmt.Sprintf("%s  (%s)", FormatPrefixDisplay(p), kind),
 				Preselected: hasExisting && existingSet[p],
 			})
 		}
@@ -354,8 +431,16 @@ func BuildDiscoveryMenuItems(detected []DetectedPrefix, presets config.TagPreset
 		seen[p] = true
 		items = append(items, DiscoveryMenuItem{
 			Prefix:      p,
-			Label:       fmt.Sprintf("%s*  (Saved in repo rule)", p),
+			Label:       fmt.Sprintf("%s  (Saved in repo rule)", FormatPrefixDisplay(p)),
 			Preselected: true,
+		})
+	}
+
+	if !seen[config.NoPrefixToken] {
+		items = append(items, DiscoveryMenuItem{
+			Prefix:      config.NoPrefixToken,
+			Label:       fmt.Sprintf("%s  (Bare version e.g. 1.0.0)", FormatPrefixDisplay(config.NoPrefixToken)),
+			Preselected: hasExisting && existingSet[config.NoPrefixToken],
 		})
 	}
 
