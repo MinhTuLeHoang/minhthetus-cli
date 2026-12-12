@@ -33,7 +33,7 @@ minhthetus-cli setup-completion --silent
 2.  **Profile & Hook Installation**:
     *   Automatically creates missing parent directories before writing profile files. (Supported from v1.12.0)
     *   Installs idempotent, marker-delimited guarded completion blocks (`# >>> minhthetus-cli completion >>>` ... `# <<< minhthetus-cli completion <<<`) so startup remains error-free even if the binary is temporarily absent from `PATH`:
-        *   **PowerShell (Windows)**: Resolves `Documents` via the Windows Registry (`User Shell Folders\Personal`, supporting OneDrive redirection) and configures `PowerShell\Microsoft.PowerShell_profile.ps1` (PS 7+) and/or `WindowsPowerShell\Microsoft.PowerShell_profile.ps1` (PS 5.1). Silent mode updates only the active edition; explicit `--shell powershell` configures available editions. (Supported from v1.12.0)
+        *   **PowerShell (Windows)**: Resolves `Documents` via the Windows Registry (`User Shell Folders\Personal`, supporting OneDrive redirection) and configures `PowerShell\Microsoft.PowerShell_profile.ps1` (PS 7+) and/or `WindowsPowerShell\Microsoft.PowerShell_profile.ps1` (PS 5.1). Silent mode updates only the active edition; explicit `--shell powershell` configures available editions. Also registers `Set-Alias -Name minhthetus-cli -Value minhthetus-cli.exe` inside the completion block (upgrading older blocks automatically) so PowerShell tab-completion of the command name omits `.exe`. (Supported from v1.12.0; `Set-Alias` from v1.15.1)
         *   **PowerShell (macOS / Linux)**: Configures `~/.config/powershell/Microsoft.PowerShell_profile.ps1`. (Supported from v1.12.0)
         *   **Bash / Git Bash**: Configures `~/.bashrc`. On Windows Git Bash, creates `~/.bash_profile` to source `~/.bashrc` if `.bash_profile`, `.bash_login`, and `.profile` are all missing, or appends the completion block to an existing `~/.bash_profile` that does not load `.bashrc`. (Supported from v1.12.0)
         *   **Zsh**: Configures `~/.zshrc`.
@@ -44,7 +44,9 @@ minhthetus-cli setup-completion --silent
 ## Version History
 
 * **First Stable Version Supported**: `v1.0.0`
-* **Latest Stable Version Update**: `v1.12.0`
+* **Latest Stable Version Update**: `v1.15.1`
+
+- **v1.15.1**: Added `Set-Alias -Name minhthetus-cli -Value minhthetus-cli.exe` to Windows PowerShell completion blocks (with automatic in-place block upgrade) so tab-completing the command name omits `.exe`.
 
 - **v1.12.0**: Added `-s, --shell` flag with tab completion, zero-subprocess Windows shell detection (PowerShell 5.1, PowerShell 7+, Git Bash), PowerShell/Git Bash/Fish profile setup, OneDrive `Documents` resolution, marker-delimited guarded hooks, and styled UI output.
 - **v1.5.1**: Ensured missing shell RC files are created automatically.

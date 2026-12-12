@@ -351,6 +351,12 @@ func TestSetupCompletion_PowerShellProfiles_OneDriveAndDualEditions(t *testing.T
 	if !strings.Contains(string(ps5Bytes), "minhthetus-cli completion powershell | Out-String | Invoke-Expression") {
 		t.Fatalf("PS 5.1 profile missing completion command:\n%s", string(ps5Bytes))
 	}
+	if !strings.Contains(string(ps5Bytes), "Set-Alias -Name minhthetus-cli -Value minhthetus-cli.exe") {
+		t.Fatalf("PS 5.1 profile missing Windows Set-Alias command:\n%s", string(ps5Bytes))
+	}
+	if !strings.Contains(string(ps7Bytes), "Set-Alias -Name minhthetus-cli -Value minhthetus-cli.exe") {
+		t.Fatalf("PS 7+ profile missing Windows Set-Alias command:\n%s", string(ps7Bytes))
+	}
 
 	// Second run must be idempotent
 	beforePS7 := string(ps7Bytes)
@@ -366,6 +372,41 @@ func TestSetupCompletion_PowerShellProfiles_OneDriveAndDualEditions(t *testing.T
 	}
 	if !strings.Contains(buf.String(), "Completion already exists") {
 		t.Fatalf("expected idempotent 'Completion already exists' message, got:\n%s", buf.String())
+	}
+}
+
+func TestSetupCompletion_WindowsPowerShell_UpgradesLegacyMarkerBlock(t *testing.T) {
+	home := t.TempDir()
+	ps7Dir := filepath.Join(home, "Documents", "PowerShell")
+	if err := os.MkdirAll(ps7Dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	ps7Path := filepath.Join(ps7Dir, "Microsoft.PowerShell_profile.ps1")
+	legacyBlock := "Write-Host 'user'\r\n" + strings.ReplaceAll(powerShellSnippet(), "\n", "\r\n") + "\r\n"
+	if err := os.WriteFile(ps7Path, []byte(legacyBlock), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := newTestEnv("windows", home, nil)
+	env.parentProc = func() (ShellType, string) { return ShellPowerShell, "pwsh" }
+
+	if err := setupCompletionWithEnv(true, "", env); err != nil {
+		t.Fatalf("setupCompletionWithEnv failed: %v", err)
+	}
+
+	updatedBytes, err := os.ReadFile(ps7Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := string(updatedBytes)
+	if !strings.HasPrefix(updated, "Write-Host 'user'\r\n") {
+		t.Fatalf("user content lost during upgrade:\n%s", updated)
+	}
+	if !strings.Contains(updated, "Set-Alias -Name minhthetus-cli -Value minhthetus-cli.exe") {
+		t.Fatalf("upgraded profile missing Set-Alias:\n%s", updated)
+	}
+	if strings.Count(updated, completionBlockStart) != 1 {
+		t.Fatalf("expected exactly 1 marker block after upgrade, got:\n%s", updated)
 	}
 }
 

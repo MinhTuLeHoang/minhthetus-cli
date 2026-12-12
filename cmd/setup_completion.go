@@ -237,6 +237,18 @@ func resolveWindowsDocsDir(home string, env completionEnv) string {
 }
 
 func powerShellSnippet() string {
+	return powerShellSnippetForOS("")
+}
+
+func powerShellSnippetForOS(goos string) string {
+	if goos == "windows" {
+		return completionBlockStart + "\n" +
+			"if (Get-Command minhthetus-cli.exe -ErrorAction SilentlyContinue) {\n" +
+			"    Set-Alias -Name minhthetus-cli -Value minhthetus-cli.exe\n" +
+			"    minhthetus-cli completion powershell | Out-String | Invoke-Expression\n" +
+			"}\n" +
+			completionBlockEnd
+	}
 	return completionBlockStart + "\n" +
 		"if (Get-Command minhthetus-cli -ErrorAction SilentlyContinue) {\n" +
 		"    minhthetus-cli completion powershell | Out-String | Invoke-Expression\n" +
@@ -261,7 +273,7 @@ func fishSnippet() string {
 }
 
 func resolvePowerShellTargets(psFlavor string, silent bool, env completionEnv, home string) []completionTarget {
-	snippet := powerShellSnippet()
+	snippet := powerShellSnippetForOS(env.goos)
 	if env.goos != "windows" {
 		return []completionTarget{
 			{
@@ -533,6 +545,41 @@ func hasCompletionInstalled(content string, target completionTarget) bool {
 	return strings.Contains(content, completionBlockStart) || strings.Contains(content, "minhthetus-cli completion")
 }
 
+func upgradeMarkerBlock(existing string, target completionTarget) (updated string, upgraded bool, found bool) {
+	if target.BashBridge {
+		return existing, false, false
+	}
+	startIdx := strings.Index(existing, completionBlockStart)
+	if startIdx == -1 {
+		return existing, false, false
+	}
+	afterStart := existing[startIdx+len(completionBlockStart):]
+	endRel := strings.Index(afterStart, completionBlockEnd)
+	if endRel == -1 {
+		return existing, false, false
+	}
+	endIdx := startIdx + len(completionBlockStart) + endRel + len(completionBlockEnd)
+
+	currentBlockNorm := strings.ReplaceAll(existing[startIdx:endIdx], "\r\n", "\n")
+	wantBlockNorm := strings.ReplaceAll(target.Snippet, "\r\n", "\n")
+	if currentBlockNorm == wantBlockNorm {
+		return existing, false, true
+	}
+
+	eol := target.EOL
+	if eol == "" {
+		eol = "\n"
+	}
+	if target.EOL == "\r\n" && !strings.Contains(existing, "\r\n") && strings.Contains(existing, "\n") {
+		eol = "\n"
+	}
+	replacement := wantBlockNorm
+	if eol != "\n" {
+		replacement = strings.ReplaceAll(replacement, "\n", eol)
+	}
+	return existing[:startIdx] + replacement + existing[endIdx:], true, true
+}
+
 func appendSnippetToFile(target completionTarget) (alreadyInstalled bool, err error) {
 	existingBytes, readErr := os.ReadFile(target.ProfilePath)
 	if readErr != nil && !os.IsNotExist(readErr) {
@@ -540,8 +587,23 @@ func appendSnippetToFile(target completionTarget) (alreadyInstalled bool, err er
 	}
 
 	existing := string(existingBytes)
-	if readErr == nil && hasCompletionInstalled(existing, target) {
-		return true, nil
+	if readErr == nil {
+		if updated, upgraded, found := upgradeMarkerBlock(existing, target); found {
+			if !upgraded {
+				return true, nil
+			}
+			perm := os.FileMode(0644)
+			if info, statErr := os.Stat(target.ProfilePath); statErr == nil && info.Mode().Perm() != 0 {
+				perm = info.Mode().Perm()
+			}
+			if writeErr := os.WriteFile(target.ProfilePath, []byte(updated), perm); writeErr != nil {
+				return false, writeErr
+			}
+			return false, nil
+		}
+		if hasCompletionInstalled(existing, target) {
+			return true, nil
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(target.ProfilePath), 0755); err != nil {
