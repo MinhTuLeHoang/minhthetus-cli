@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-12
+
+### Changed
+- Upgraded existing marker-delimited completion blocks automatically when running setup-completion
+
+### Fixed
+- Added Set-Alias -Name minhthetus-cli -Value minhthetus-cli.exe to Windows PowerShell completion blocks so tab-completing the command name omits .exe
+
 ## [1.15.0] - 2026-11-29
 
 ### Added
