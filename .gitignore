@@ -51,3 +51,6 @@ next-env.d.ts
 
 # Local checked-out repositories
 /homebrew-tap/
+
+# IDE / local notes
+/.idea/
