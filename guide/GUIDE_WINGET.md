@@ -20,7 +20,7 @@ flowchart TD
     A[Git Tag Push: v*] --> B[GitHub Action: release-binaries.yml]
     B --> C[Compile Cross-Platform Archives]
     C --> D[Publish GitHub Release & Upload minhthetus-cli-windows-amd64.zip]
-    D --> E[GitHub Action: bump-winget.yml]
+    D --> E["Manual trigger: bump-winget.yml (workflow_dispatch)"]
     E --> F[winget-releaser creates PR on microsoft/winget-pkgs]
     F --> G[Microsoft Validation & Merge]
     G --> H[winget install MinhTuLeHoang.minhthetus-cli]
@@ -34,9 +34,10 @@ Automatically triggered whenever a release tag `v*` is pushed.
 - Creates or updates the GitHub Release and uploads all archives.
 
 ### 2. `.github/workflows/bump-winget.yml`
-Automatically triggered when a GitHub Release is published (or manually via `workflow_dispatch`).
+Manually triggered via `workflow_dispatch` (Actions → Bump WinGet Package → Run workflow).
+- Optionally accepts a `tag_name` input (leave empty to use the latest release).
 - Uses `vedantmgoyal2009/winget-releaser@v2` with `secrets.PERSONAL_ACCESS_TOKEN`.
-- Automatically fetches the latest release zip, calculates SHA256, generates the updated manifest, and submits a PR to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs).
+- Fetches the release zip, calculates SHA256, generates the updated manifest, and submits a PR to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs).
 
 ---
 
