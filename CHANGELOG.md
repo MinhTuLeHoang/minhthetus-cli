@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-25
+
+### Fixed
+- Set HOMEBREW_NO_ASK=1 for brew upgrade inside minhthetus-cli update to avoid a duplicate confirmation prompt
+
 ## [1.17.0] - 2026-12-25
 
 ### Changed
