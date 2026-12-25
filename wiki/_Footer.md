@@ -1,7 +1,7 @@
 ***
 <p align="center">
-  <a href="https://github.com/MinhTuLeHoang/minhthetus-cli/releases/tag/v1.15.1">
-    <img src="https://img.shields.io/badge/version-v1.15.1-blue?style=for-the-badge" alt="v1.15.1">
+  <a href="https://github.com/MinhTuLeHoang/minhthetus-cli/releases/tag/v1.16.0">
+    <img src="https://img.shields.io/badge/version-v1.16.0-blue?style=for-the-badge" alt="v1.16.0">
   </a>
 </p>
 <p align="center">
