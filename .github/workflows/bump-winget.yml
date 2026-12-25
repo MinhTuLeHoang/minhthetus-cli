@@ -14,10 +14,20 @@ jobs:
   publish-winget:
     runs-on: windows-latest
     steps:
+      - name: Verify PERSONAL_ACCESS_TOKEN is configured
+        shell: pwsh
+        env:
+          PAT: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PAT)) {
+            Write-Error "Missing required secret: PERSONAL_ACCESS_TOKEN. Add it in Settings > Secrets and variables > Actions."
+            exit 1
+          }
+
       - name: Publish to WinGet
         uses: vedantmgoyal2009/winget-releaser@v2
         with:
           identifier: MinhTuLeHoang.minhthetus-cli
           version: ${{ github.event.inputs.tag_name || github.event.release.tag_name }}
-          installers-regex: '\.(exe|zip)$'
-          token: ${{ secrets.WINGET_TOKEN || secrets.GITHUB_TOKEN }}
+          installers-regex: 'windows.*\.zip$'
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}

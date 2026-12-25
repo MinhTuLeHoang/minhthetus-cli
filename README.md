@@ -84,7 +84,7 @@ To update `minhthetus-cli` to the latest version, simply run the built-in update
 minhthetus-cli update
 ```
 
-This command automatically detects how you installed the CLI (Homebrew, Go, or Manual) and performs/guides you through the update. 
+This command automatically detects how you installed the CLI (Homebrew, WinGet, Go, or Manual) and performs/guides you through the update. 
 
 > [!NOTE]
 > All local configurations and profiles stored in your `~/.minhthetus-cli/` folder are **fully preserved** and untouched during updates.
