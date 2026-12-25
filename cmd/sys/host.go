@@ -576,8 +576,83 @@ func addEntry(headerComments []string, entries []HostEntry) error {
 		return nil
 	}
 
-	var addedEntries []HostEntry
-	var skippedEntries []HostEntry
+	updatedEntries, changes, skippedEntries := applyHostInputGroups(entries, groups)
+
+	for _, s := range skippedEntries {
+		fmt.Println(ui.WarningMessage(fmt.Sprintf("Host already exists (skipped): %s -> %s", s.IP, s.Domain)))
+	}
+
+	if len(changes) > 0 {
+		preview := formatHostChangesPreview(changes)
+		err = writeHostsFile(headerComments, updatedEntries, preview)
+		if err != nil {
+			return err
+		}
+
+		var addedCount, updatedCount int
+		for _, c := range changes {
+			if c.Action == hostActionUpdate {
+				updatedCount++
+			} else {
+				addedCount++
+			}
+		}
+
+		switch {
+		case addedCount > 0 && updatedCount > 0:
+			fmt.Println(ui.SuccessMessage(fmt.Sprintf("Successfully applied host changes: %d added, %d updated.", addedCount, updatedCount)))
+		case updatedCount > 0:
+			fmt.Println(ui.SuccessMessage(fmt.Sprintf("Successfully updated %d host entry(ies).", updatedCount)))
+		default:
+			ipMap := make(map[string][]string)
+			var uniqueIPs []string
+			for _, c := range changes {
+				if _, exists := ipMap[c.IP]; !exists {
+					uniqueIPs = append(uniqueIPs, c.IP)
+				}
+				ipMap[c.IP] = append(ipMap[c.IP], c.Domain)
+			}
+
+			if len(uniqueIPs) == 1 {
+				ip := uniqueIPs[0]
+				fmt.Println(ui.SuccessMessage(fmt.Sprintf("Successfully added domains to %s: %s", ip, strings.Join(ipMap[ip], ", "))))
+			} else {
+				fmt.Println(ui.SuccessMessage(fmt.Sprintf("Successfully added %d host entries across %d IPs:", addedCount, len(uniqueIPs))))
+				for _, ip := range uniqueIPs {
+					fmt.Printf("  %s -> %s\n", ui.BoldStyle.Render(ip), strings.Join(ipMap[ip], ", "))
+				}
+			}
+		}
+	} else if len(skippedEntries) > 0 {
+		fmt.Println(ui.InfoMessage("No changes were made (all input domains already match the same IP)."))
+	}
+
+	return nil
+}
+
+type hostChangeAction string
+
+const (
+	hostActionAdd    hostChangeAction = "ADD"
+	hostActionUpdate hostChangeAction = "UPDATE"
+)
+
+type hostChange struct {
+	Action hostChangeAction
+	OldIP  string
+	IP     string
+	Domain string
+}
+
+// applyHostInputGroups merges requested IP-domain mappings into entries.
+// Existing domains with a different IP are updated in place (removing duplicate stale entries)
+// rather than creating duplicate declarations.
+func applyHostInputGroups(entries []HostEntry, groups []HostInputGroup) ([]HostEntry, []hostChange, []HostEntry) {
+	updated := make([]HostEntry, len(entries))
+	copy(updated, entries)
+
+	var changes []hostChange
+	var skipped []HostEntry
 
 	for _, group := range groups {
 		ipStr := group.IP
@@ -590,76 +665,96 @@ func addEntry(headerComments []string, entries []HostEntry) error {
 				continue
 			}
 
-			duplicated := false
-			for _, entry := range entries {
-				if entry.IP == ipStr && strings.ToLower(entry.Domain) == strings.ToLower(domain) {
-					duplicated = true
-					break
+			lowerDomain := strings.ToLower(domain)
+			var sameIPFound bool
+			var oldIPs []string
+			seenOldIP := make(map[string]bool)
+
+			var remaining []HostEntry
+			for _, entry := range updated {
+				if strings.ToLower(entry.Domain) == lowerDomain {
+					if entry.IP == ipStr {
+						sameIPFound = true
+						continue
+					}
+					if !seenOldIP[entry.IP] {
+						seenOldIP[entry.IP] = true
+						oldIPs = append(oldIPs, entry.IP)
+					}
+					continue
 				}
+				remaining = append(remaining, entry)
 			}
 
-			if duplicated {
-				skippedEntries = append(skippedEntries, HostEntry{IP: ipStr, Domain: domain})
-				fmt.Println(ui.WarningMessage(fmt.Sprintf("Host already exists (skipped): %s -> %s", ipStr, domain)))
+			newEntry := HostEntry{
+				IP:         ipStr,
+				Domain:     domain,
+				Normalized: normalizeDomain(domain),
+				ParsedIP:   parsedIP,
+				IPPriority: priority,
+			}
+
+			if sameIPFound && len(oldIPs) == 0 {
+				skipped = append(skipped, newEntry)
+				continue
+			}
+
+			updated = append(remaining, newEntry)
+			if len(oldIPs) > 0 {
+				changes = append(changes, hostChange{
+					Action: hostActionUpdate,
+					OldIP:  strings.Join(oldIPs, ", "),
+					IP:     ipStr,
+					Domain: domain,
+				})
 			} else {
-				newEntry := HostEntry{
-					IP:         ipStr,
-					Domain:     domain,
-					Normalized: normalizeDomain(domain),
-					ParsedIP:   parsedIP,
-					IPPriority: priority,
-				}
-				addedEntries = append(addedEntries, newEntry)
-				entries = append(entries, newEntry)
+				changes = append(changes, hostChange{
+					Action: hostActionAdd,
+					IP:     ipStr,
+					Domain: domain,
+				})
 			}
 		}
 	}
 
-	if len(addedEntries) > 0 {
-		var sb strings.Builder
-		sb.WriteString(ui.BoldStyle.Render("Preparing to add new host entries:") + "\n")
-		header := ui.BoldStyle.Render(fmt.Sprintf("%-16s   %s", "IP", "DOMAIN"))
-		sb.WriteString("  " + header + "\n")
-		sb.WriteString("  " + ui.GrayStyle().Render(strings.Repeat("-", 50)) + "\n")
-		var prevIP string
-		for _, entry := range addedEntries {
-			if entry.IP != prevIP {
-				sb.WriteString(fmt.Sprintf("  %-16s   %s\n", entry.IP, entry.Domain))
-			} else {
-				sb.WriteString(fmt.Sprintf("  %-16s   %s\n", "", entry.Domain))
-			}
-			prevIP = entry.IP
-		}
-		sb.WriteString("\n" + ui.InfoMessage(privilegeMessage()))
+	return updated, changes, skipped
+}
 
-		err = writeHostsFile(headerComments, entries, sb.String())
-		if err != nil {
-			return err
-		}
-
-		ipMap := make(map[string][]string)
-		var uniqueIPs []string
-		for _, entry := range addedEntries {
-			if _, exists := ipMap[entry.IP]; !exists {
-				uniqueIPs = append(uniqueIPs, entry.IP)
-			}
-			ipMap[entry.IP] = append(ipMap[entry.IP], entry.Domain)
-		}
-
-		if len(uniqueIPs) == 1 {
-			ip := uniqueIPs[0]
-			fmt.Println(ui.SuccessMessage(fmt.Sprintf("Successfully added domains to %s: %s", ip, strings.Join(ipMap[ip], ", "))))
+func formatHostChangesPreview(changes []hostChange) string {
+	ipColWidth := len("IP")
+	displayIPs := make([]string, len(changes))
+	for i, c := range changes {
+		if c.Action == hostActionUpdate {
+			displayIPs[i] = fmt.Sprintf("%s -> %s", c.OldIP, c.IP)
 		} else {
-			fmt.Println(ui.SuccessMessage(fmt.Sprintf("Successfully added %d host entries across %d IPs:", len(addedEntries), len(uniqueIPs))))
-			for _, ip := range uniqueIPs {
-				fmt.Printf("  %s -> %s\n", ui.BoldStyle.Render(ip), strings.Join(ipMap[ip], ", "))
-			}
+			displayIPs[i] = c.IP
 		}
-	} else if len(skippedEntries) > 0 {
-		fmt.Println(ui.InfoMessage("No new entries were added (all input domains were duplicates)."))
+		if len(displayIPs[i]) > ipColWidth {
+			ipColWidth = len(displayIPs[i])
+		}
+	}
+	actionColWidth := 8 // fits "[UPDATE]"
+
+	var sb strings.Builder
+	sb.WriteString(ui.BoldStyle.Render("Preparing to apply host changes:") + "\n")
+	header := fmt.Sprintf("%-*s   %-*s   %s", actionColWidth, "ACTION", ipColWidth, "IP", "DOMAIN")
+	sb.WriteString("  " + ui.BoldStyle.Render(header) + "\n")
+	dividerLen := actionColWidth + 3 + ipColWidth + 3 + 28
+	sb.WriteString("  " + ui.GrayStyle().Render(strings.Repeat("-", dividerLen)) + "\n")
+
+	for i, c := range changes {
+		rawAction := fmt.Sprintf("%-*s", actionColWidth, fmt.Sprintf("[%s]", c.Action))
+		var actionStr string
+		if c.Action == hostActionUpdate {
+			actionStr = ui.YellowStyle().Render(rawAction)
+		} else {
+			actionStr = ui.GreenStyle().Render(rawAction)
+		}
+		sb.WriteString(fmt.Sprintf("  %s   %-*s   %s\n", actionStr, ipColWidth, displayIPs[i], c.Domain))
 	}
 
-	return nil
+	sb.WriteString("\n" + ui.InfoMessage(privilegeMessage()))
+	return sb.String()
 }
 
 // deleteEntry deletes an entry interactively

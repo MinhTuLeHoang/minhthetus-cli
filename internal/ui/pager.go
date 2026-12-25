@@ -88,7 +88,7 @@ func (m pagerModel) View() string {
 	}
 
 	footer := GrayStyle().Render(fmt.Sprintf(
-		" [%3.0f%%]  ↑/↓/mouse: scroll • PgUp/PgDn • q/Enter: exit",
+		" [%3.0f%%]  ↑/↓/PgUp/PgDn: scroll • drag to select/copy • q/Enter: exit",
 		percent,
 	))
 
@@ -96,6 +96,7 @@ func (m pagerModel) View() string {
 }
 
 // ScrollView displays scrollable content in a full-screen viewport starting at the very top.
+// Mouse capture is intentionally disabled so users can freely highlight and copy text in the terminal.
 func ScrollView(title, content string) error {
 	m := pagerModel{
 		title:   title,
@@ -104,7 +105,6 @@ func ScrollView(title, content string) error {
 	p := tea.NewProgram(
 		m,
 		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
 	)
 	_, err := p.Run()
 	return err
