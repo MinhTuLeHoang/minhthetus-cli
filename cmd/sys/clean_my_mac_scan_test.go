@@ -1,0 +1,197 @@
+package sys
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeSizedFile(t *testing.T, path string, size int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	data := make([]byte, size)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestDetectNVMNodeCandidates(t *testing.T) {
+	nvmDir := t.TempDir()
+	for _, v := range []string{"v16.20.2", "v18.17.0", "v20.11.0", "v22.5.0"} {
+		writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", v, "bin", "node"), 1024)
+	}
+	writeSizedFile(t, filepath.Join(nvmDir, "alias", "default"), 0)
+	if err := os.WriteFile(filepath.Join(nvmDir, "alias", "default"), []byte("18\n"), 0o644); err != nil {
+		t.Fatalf("write alias: %v", err)
+	}
+
+	candidates, kept := detectNVMNodeCandidates(nvmDir, "v20.11.0")
+
+	keptSet := map[string]bool{}
+	for _, k := range kept {
+		keptSet[k] = true
+	}
+
+	for _, wantKept := range []string{"v18.17.0", "v20.11.0", "v22.5.0"} {
+		if !keptSet[wantKept] {
+			t.Errorf("expected %s to be protected, kept=%v", wantKept, kept)
+		}
+	}
+
+	if len(candidates) != 1 {
+		t.Fatalf("expected 1 old nvm candidate, got %d: %+v", len(candidates), candidates)
+	}
+	if !strings.Contains(candidates[0].Name, "v16.20.2") {
+		t.Errorf("expected candidate for v16.20.2, got %s", candidates[0].Name)
+	}
+	if candidates[0].RemoveMode != removeDir {
+		t.Errorf("expected removeDir mode, got %s", candidates[0].RemoveMode)
+	}
+	if candidates[0].Risk != riskCaution {
+		t.Errorf("expected caution risk, got %s", candidates[0].Risk)
+	}
+}
+
+func TestCompareSemverAndMatchNVMAlias(t *testing.T) {
+	if compareSemver("v18.9.0", "v18.10.0") >= 0 {
+		t.Fatalf("expected v18.9.0 < v18.10.0")
+	}
+	if compareSemver("v20.0.0", "v20.0.0") != 0 {
+		t.Fatalf("expected v20.0.0 == v20.0.0")
+	}
+
+	versions := []string{"v16.20.2", "v20.9.0", "v20.15.0", "v22.1.0"}
+	if got := matchNVMVersion(versions, "20"); got != "v20.15.0" {
+		t.Errorf("matchNVMVersion(20) = %q, want v20.15.0", got)
+	}
+	if got := matchNVMVersion(versions, "node"); got != "v22.1.0" {
+		t.Errorf("matchNVMVersion(node) = %q, want v22.1.0", got)
+	}
+	if got := matchNVMVersion(versions, "v16.20.2"); got != "v16.20.2" {
+		t.Errorf("matchNVMVersion(v16.20.2) = %q, want v16.20.2", got)
+	}
+}
+
+func TestRunSystemScanAndHotspots(t *testing.T) {
+	home := t.TempDir()
+	nvmDir := filepath.Join(home, ".nvm")
+
+	// Known safe caches
+	writeSizedFile(t, filepath.Join(home, ".npm", "cache.bin"), 4000)
+	writeSizedFile(t, filepath.Join(home, ".gradle", "caches", "dep.jar"), 6000)
+
+	// Old nvm version (should be detected as caution)
+	writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", "v16.0.0", "bin", "node"), 5000)
+	writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", "v22.0.0", "bin", "node"), 1000)
+
+	// Unlisted large hidden directory hotspot
+	writeSizedFile(t, filepath.Join(home, ".ollama", "models", "model.bin"), 8000)
+
+	// Small known cache below MinBytes threshold
+	writeSizedFile(t, filepath.Join(home, ".cache", "pip", "tiny.whl"), 100)
+
+	cfg := scanConfig{
+		HomeDir:       home,
+		NVMDir:        nvmDir,
+		ActiveNodeVer: "v22.0.0",
+		MinBytes:      1000,
+		HotspotMin:    5000,
+		MaxHotspots:   10,
+	}
+
+	report := runSystemScan(cfg)
+
+	if len(report.Targets) != 3 {
+		t.Fatalf("expected 3 targets >= 1000 bytes, got %d: %+v", len(report.Targets), report.Targets)
+	}
+	// Sorted descending by size
+	if report.Targets[0].Size < report.Targets[1].Size || report.Targets[1].Size < report.Targets[2].Size {
+		t.Fatalf("targets are not sorted descending by size: %+v", report.Targets)
+	}
+	if report.TotalSafe != 10000 {
+		t.Errorf("TotalSafe = %d, want 10000", report.TotalSafe)
+	}
+	if report.TotalAll != 15000 {
+		t.Errorf("TotalAll = %d, want 15000", report.TotalAll)
+	}
+
+	if len(report.Hotspots) != 1 || report.Hotspots[0].Name != "~/.ollama" {
+		t.Fatalf("expected hotspot ~/.ollama, got %+v", report.Hotspots)
+	}
+}
+
+func TestDeleteCleanupTargetModes(t *testing.T) {
+	t.Run("removeContents clears children but keeps root dir", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSizedFile(t, filepath.Join(dir, "a.tmp"), 500)
+		writeSizedFile(t, filepath.Join(dir, "sub", "b.tmp"), 700)
+
+		target := cleanupTarget{
+			cleanupCandidate: cleanupCandidate{
+				Name:       "test cache",
+				Path:       dir,
+				RemoveMode: removeContents,
+			},
+			Size: 1200,
+		}
+
+		freed, err := deleteCleanupTarget(target)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if freed != 1200 {
+			t.Errorf("freed = %d, want 1200", freed)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("root dir should still exist: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("expected empty root dir, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("removeDir removes directory itself", func(t *testing.T) {
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "v16.0.0")
+		writeSizedFile(t, filepath.Join(dir, "bin", "node"), 800)
+
+		target := cleanupTarget{
+			cleanupCandidate: cleanupCandidate{
+				Name:       "nvm Node v16.0.0",
+				Path:       dir,
+				RemoveMode: removeDir,
+			},
+			Size: 800,
+		}
+
+		freed, err := deleteCleanupTarget(target)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if freed != 800 {
+			t.Errorf("freed = %d, want 800", freed)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("expected dir to be removed, stat err = %v", err)
+		}
+	})
+
+	t.Run("removeNone refuses deletion", func(t *testing.T) {
+		dir := t.TempDir()
+		target := cleanupTarget{
+			cleanupCandidate: cleanupCandidate{
+				Name:       "docker vm",
+				Path:       dir,
+				RemoveMode: removeNone,
+			},
+			Size: 1000,
+		}
+		if _, err := deleteCleanupTarget(target); err == nil {
+			t.Fatal("expected error for report-only target")
+		}
+	})
+}
