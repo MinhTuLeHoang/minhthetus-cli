@@ -1,26 +1,49 @@
 name: Bump Homebrew Formula
 
 on:
-  push:
-    tags:
-      - 'v*'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Tag name to bump Homebrew formula (e.g. v1.16.0)'
+        required: false
+        default: ''
 
 jobs:
   homebrew:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout minhthetus-cli
-        uses: actions/checkout@v4
-
-      - name: Calculate SHA256
-        id: sha
+      - name: Resolve Release Tag & SHA256 Checksums
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG_NAME=${{ github.ref_name }}
-          # Download tarball of the current tag
-          curl -sL "https://github.com/MinhTuLeHoang/minhthetus-cli/archive/refs/tags/${TAG_NAME}.tar.gz" -o release.tar.gz
-          SHA_VAL=$(shasum -a 256 release.tar.gz | awk '{print $1}')
-          echo "sha=${SHA_VAL}" >> $GITHUB_OUTPUT
-          echo "version=${TAG_NAME#v}" >> $GITHUB_OUTPUT # Remove leading 'v'
+          TAG_NAME="${{ github.event.inputs.tag_name || github.event.release.tag_name }}"
+          if [ -z "$TAG_NAME" ]; then
+            TAG_NAME=$(gh release view --repo "${{ github.repository }}" --json tagName --jq '.tagName')
+          fi
+          VERSION="${TAG_NAME#v}"
+
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}"
+          curl -fsSL "${BASE_URL}/checksums.txt" -o checksums.txt
+
+          SHA_DARWIN_ARM64=$(awk '/minhthetus-cli-darwin-arm64\.tar\.gz$/ {print $1}' checksums.txt)
+          SHA_DARWIN_AMD64=$(awk '/minhthetus-cli-darwin-amd64\.tar\.gz$/ {print $1}' checksums.txt)
+          SHA_LINUX_AMD64=$(awk '/minhthetus-cli-linux-amd64\.tar\.gz$/ {print $1}' checksums.txt)
+
+          for name in SHA_DARWIN_ARM64 SHA_DARWIN_AMD64 SHA_LINUX_AMD64; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing checksum for ${name} in ${BASE_URL}/checksums.txt"
+              exit 1
+            fi
+          done
+
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sha_darwin_arm64=${SHA_DARWIN_ARM64}" >> "$GITHUB_OUTPUT"
+          echo "sha_darwin_amd64=${SHA_DARWIN_AMD64}" >> "$GITHUB_OUTPUT"
+          echo "sha_linux_amd64=${SHA_LINUX_AMD64}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Homebrew Tap
         uses: actions/checkout@v4
@@ -29,15 +52,61 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-tap
 
-      - name: Update Formula
+      - name: Update Formula (Prebuilt Binaries)
         run: |
-          VERSION=${{ steps.sha.outputs.version }}
-          SHA=${{ steps.sha.outputs.sha }}
+          VERSION="${{ steps.meta.outputs.version }}"
+          SHA_DARWIN_ARM64="${{ steps.meta.outputs.sha_darwin_arm64 }}"
+          SHA_DARWIN_AMD64="${{ steps.meta.outputs.sha_darwin_amd64 }}"
+          SHA_LINUX_AMD64="${{ steps.meta.outputs.sha_linux_amd64 }}"
           FORMULA_FILE="homebrew-tap/Formula/minhthetus-cli.rb"
-          
-          # Replace url and sha256 in the Ruby file
-          sed -i "s|url .*|url \"https://github.com/MinhTuLeHoang/minhthetus-cli/archive/refs/tags/v${VERSION}.tar.gz\"|g" $FORMULA_FILE
-          sed -i "s|sha256 .*|sha256 \"${SHA}\"|g" $FORMULA_FILE
+
+          cat <<EOF > "$FORMULA_FILE"
+          class MinhthetusCli < Formula
+            desc "A professional, high-performance CLI for developer productivity"
+            homepage "https://github.com/MinhTuLeHoang/minhthetus-cli"
+            version "${VERSION}"
+            license "ISC"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/MinhTuLeHoang/minhthetus-cli/releases/download/v#{version}/minhthetus-cli-darwin-arm64.tar.gz"
+                sha256 "${SHA_DARWIN_ARM64}"
+              else
+                url "https://github.com/MinhTuLeHoang/minhthetus-cli/releases/download/v#{version}/minhthetus-cli-darwin-amd64.tar.gz"
+                sha256 "${SHA_DARWIN_AMD64}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.intel?
+                url "https://github.com/MinhTuLeHoang/minhthetus-cli/releases/download/v#{version}/minhthetus-cli-linux-amd64.tar.gz"
+                sha256 "${SHA_LINUX_AMD64}"
+              end
+            end
+
+            def install
+              bin.install "minhthetus-cli"
+              generate_completions_from_executable(bin/"minhthetus-cli", "completion")
+            end
+
+            def caveats
+              <<~EOS
+                To enable autocompletion automatically, please run minhthetus-cli once:
+                  minhthetus-cli
+
+                If that does not work, you can force setting it up:
+                  minhthetus-cli setup-completion
+
+                Then restart your terminal or run:
+                  source ~/.zshrc (for Zsh) or source ~/.bashrc (for Bash)
+              EOS
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/minhthetus-cli --version")
+            end
+          end
+          EOF
 
       - name: Commit and Push directly
         run: |
@@ -45,5 +114,9 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/minhthetus-cli.rb
-          git commit -m "chore(deps): bump minhthetus-cli to ${{ steps.sha.outputs.version }}"
+          if git diff --cached --quiet; then
+            echo "Formula is already up to date for ${{ steps.meta.outputs.version }}."
+            exit 0
+          fi
+          git commit -m "chore(deps): bump minhthetus-cli to ${{ steps.meta.outputs.version }}"
           git push origin main

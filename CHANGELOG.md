@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-25
+
+### Changed
+- Changed WinGet version bump workflow to manual workflow_dispatch trigger only
+- Switched Homebrew formula bump workflow to prebuilt release binaries without requiring Go build dependency
+
 ## [1.16.0] - 2026-12-25
 
 ### Added
