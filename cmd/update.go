@@ -182,6 +182,7 @@ var updateCmd = &cobra.Command{
 
 			fmt.Printf("%s Running 'brew upgrade minhthetus-cli'...\n", ui.HourglassIcon)
 			brewCmd := exec.Command("brew", "upgrade", "minhthetus-cli")
+			brewCmd.Env = append(os.Environ(), "HOMEBREW_NO_ASK=1")
 			brewCmd.Stdout = os.Stdout
 			brewCmd.Stderr = os.Stderr
 			brewCmd.Stdin = os.Stdin
