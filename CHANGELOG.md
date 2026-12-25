@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-25
+
+### Added
+- Added interactive deeper built-in scan to sys clean-my-mac covering polyglot developer caches, old nvm Node.js versions, and unlisted macOS System Data hotspots
+- Added PRIVACY.md for winget-pkgs policy compliance
+- Added AGENTS.md documenting the UI-first, minimal-flags CLI design principle
+
+### Changed
+- Updated bump-winget workflow to use PERSONAL_ACCESS_TOKEN exclusively and tightened installers-regex to Windows zip archives
+- Updated README auto-update description and GUIDE_WINGET.md to reflect WinGet distribution and PERSONAL_ACCESS_TOKEN
+- Synchronized wiki/Sys-Clean-My-Mac.md and wiki/Home.md for v1.16.0
+
 ## [1.15.1] - 2026-12-12
 
 ### Changed
