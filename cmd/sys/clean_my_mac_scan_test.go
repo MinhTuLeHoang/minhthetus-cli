@@ -44,8 +44,8 @@ func TestDetectNVMNodeCandidates(t *testing.T) {
 	if len(candidates) != 1 {
 		t.Fatalf("expected 1 old nvm candidate, got %d: %+v", len(candidates), candidates)
 	}
-	if !strings.Contains(candidates[0].Name, "v16.20.2") {
-		t.Errorf("expected candidate for v16.20.2, got %s", candidates[0].Name)
+	if !strings.Contains(candidates[0].Name, "v16.20.2 (old / not default)") {
+		t.Errorf("expected candidate for v16.20.2 (old / not default), got %s", candidates[0].Name)
 	}
 	if candidates[0].RemoveMode != removeDir {
 		t.Errorf("expected removeDir mode, got %s", candidates[0].RemoveMode)
@@ -214,3 +214,69 @@ func TestDeleteCleanupTargetModes(t *testing.T) {
 		}
 	})
 }
+
+func TestAntigravityAndGeminiTargets(t *testing.T) {
+	home := t.TempDir()
+	candidates := defaultCleanupCandidates(home, filepath.Join(home, ".nvm"))
+
+	byPath := make(map[string]cleanupCandidate, len(candidates))
+	for _, c := range candidates {
+		byPath[c.Path] = c
+	}
+
+	safePaths := []string{
+		filepath.Join(home, "Library", "Application Support", "Antigravity", "Cache"),
+		filepath.Join(home, "Library", "Application Support", "Antigravity", "CachedData"),
+		filepath.Join(home, "Library", "Application Support", "Antigravity", "CachedExtensionVSIXs"),
+	}
+	for _, p := range safePaths {
+		c, ok := byPath[p]
+		if !ok {
+			t.Errorf("missing Antigravity safe target: %s", p)
+			continue
+		}
+		if c.Risk != riskSafe || c.RemoveMode != removeContents {
+			t.Errorf("target %s: got risk=%s mode=%s, want safe/contents", p, c.Risk, c.RemoveMode)
+		}
+	}
+
+	infoPaths := []string{
+		filepath.Join(home, ".gemini"),
+		filepath.Join(home, ".antigravity"),
+	}
+	for _, p := range infoPaths {
+		c, ok := byPath[p]
+		if !ok {
+			t.Errorf("missing report-only target: %s", p)
+			continue
+		}
+		if c.Risk != riskInfo || c.RemoveMode != removeNone {
+			t.Errorf("target %s: got risk=%s mode=%s, want info/none", p, c.Risk, c.RemoveMode)
+		}
+	}
+}
+
+func TestPrunePnpmStoresPerNodeVersion(t *testing.T) {
+	nvmDir := t.TempDir()
+	// v18 and v22 have pnpm; v20 does not
+	writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", "v18.20.2", "bin", "pnpm"), 64)
+	writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", "v20.11.0", "bin", "node"), 64)
+	writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", "v22.22.2", "bin", "pnpm"), 64)
+
+	var called []string
+	results := prunePnpmStores(nvmDir, func(binDir, pnpmPath string) (string, error) {
+		called = append(called, pnpmPath)
+		return "Removed 0 files", nil
+	})
+
+	if len(results) != 2 {
+		t.Fatalf("expected 2 pnpm prune results, got %d: %+v", len(results), results)
+	}
+	if results[0].Version != "v18.20.2" || results[1].Version != "v22.22.2" {
+		t.Errorf("unexpected versions order: %+v", results)
+	}
+	if len(called) != 2 || !strings.Contains(called[0], "v18.20.2") || !strings.Contains(called[1], "v22.22.2") {
+		t.Errorf("unexpected called pnpm paths: %v", called)
+	}
+}
+

@@ -71,6 +71,8 @@ func runBuiltInScanAndClean() {
 		os.Exit(1)
 	}
 
+	runPnpmStorePrune(cfg.NVMDir)
+
 	var report scanReport
 	_ = ui.RunWithSpinner("Scanning developer caches, nvm versions, and System Data hotspots...", func() error {
 		report = runSystemScan(cfg)
