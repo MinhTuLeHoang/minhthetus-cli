@@ -2,6 +2,7 @@ package sys
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -140,4 +141,76 @@ func TestParseAddHostInput_OnlyDomains(t *testing.T) {
 		t.Errorf("unexpected unassignedDomains: %v", unassignedDomains)
 	}
 }
+
+func TestApplyHostInputGroups_AddUpdateAndSkip(t *testing.T) {
+	existing := []HostEntry{
+		{IP: "120.138.64.69", Domain: "bcalert-cfgtool.zalopay.vn"},
+		{IP: "10.40.81.10", Domain: "same.zalopay.vn"},
+		{IP: "10.30.94.60", Domain: "untouched.zalopay.vn"},
+	}
+
+	groups := []HostInputGroup{
+		{
+			IP: "10.50.26.30",
+			Domains: []string{
+				"bcalert-cfgtool.zalopay.vn", // UPDATE existing IP
+				"new-service.zalopay.vn",     // ADD new domain
+			},
+		},
+		{
+			IP: "10.40.81.10",
+			Domains: []string{
+				"same.zalopay.vn", // SKIP exact duplicate
+			},
+		},
+	}
+
+	updated, changes, skipped := applyHostInputGroups(existing, groups)
+
+	if len(skipped) != 1 || skipped[0].Domain != "same.zalopay.vn" {
+		t.Fatalf("expected 1 skipped entry for same.zalopay.vn, got: %+v", skipped)
+	}
+
+	if len(changes) != 2 {
+		t.Fatalf("expected 2 changes, got %d: %+v", len(changes), changes)
+	}
+
+	if changes[0].Action != hostActionUpdate || changes[0].OldIP != "120.138.64.69" || changes[0].IP != "10.50.26.30" || changes[0].Domain != "bcalert-cfgtool.zalopay.vn" {
+		t.Errorf("unexpected update change: %+v", changes[0])
+	}
+	if changes[1].Action != hostActionAdd || changes[1].IP != "10.50.26.30" || changes[1].Domain != "new-service.zalopay.vn" {
+		t.Errorf("unexpected add change: %+v", changes[1])
+	}
+
+	// Ensure no duplicate domain remains for bcalert-cfgtool.zalopay.vn
+	var bcalertCount int
+	var bcalertIP string
+	for _, e := range updated {
+		if e.Domain == "bcalert-cfgtool.zalopay.vn" {
+			bcalertCount++
+			bcalertIP = e.IP
+		}
+	}
+	if bcalertCount != 1 || bcalertIP != "10.50.26.30" {
+		t.Errorf("expected exactly 1 entry for bcalert-cfgtool.zalopay.vn with IP 10.50.26.30, got count=%d ip=%s", bcalertCount, bcalertIP)
+	}
+	if len(updated) != 4 {
+		t.Errorf("expected 4 total entries after update+add, got %d: %+v", len(updated), updated)
+	}
+}
+
+func TestFormatHostChangesPreview_IncludesActionColumn(t *testing.T) {
+	changes := []hostChange{
+		{Action: hostActionUpdate, OldIP: "120.138.64.69", IP: "10.50.26.30", Domain: "bcalert-cfgtool.zalopay.vn"},
+		{Action: hostActionAdd, IP: "10.50.26.30", Domain: "new-service.zalopay.vn"},
+	}
+
+	out := formatHostChangesPreview(changes)
+	for _, want := range []string{"ACTION", "IP", "DOMAIN", "[UPDATE]", "[ADD]", "120.138.64.69 -> 10.50.26.30", "bcalert-cfgtool.zalopay.vn", "new-service.zalopay.vn"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("preview output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 
