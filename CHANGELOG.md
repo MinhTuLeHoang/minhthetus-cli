@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.3] - 2026-12-26
+
+### Changed
+- Updated SUMMARY output to show allocated disk usage along with Symlinks skipped and Hardlinks deduped counts
+- Updated wiki/Sys-Size.md for v1.17.3
+
+### Fixed
+- Used real allocated disk blocks (st_blocks * 512) on macOS/Linux in sys size and sys clean-my-mac so sparse files do not report inflated multi-TB apparent sizes
+- Explicitly skipped symlinks and displayed top-level symlinks as TYPE link without counting them toward Files or Total size
+- Deduplicated hardlinks by inode (dev, ino) on macOS/Linux so shared files are counted only once
+
 ## [1.17.2] - 2026-12-26
 
 ### Changed
