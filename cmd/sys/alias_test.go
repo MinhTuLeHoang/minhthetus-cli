@@ -677,8 +677,12 @@ func TestSyncProfileFile_PreservesSymlink(t *testing.T) {
 		t.Skipf("os.Symlink unavailable in this environment: %v", err)
 	}
 
-	if got := resolveProfileWritePath(linkPath); got != realFile {
-		t.Fatalf("expected resolveProfileWritePath(%q) == %q, got %q", linkPath, realFile, got)
+	wantRealFile := realFile
+	if resolved, err := filepath.EvalSymlinks(realFile); err == nil {
+		wantRealFile = resolved
+	}
+	if got := resolveProfileWritePath(linkPath); got != wantRealFile {
+		t.Fatalf("expected resolveProfileWritePath(%q) == %q, got %q", linkPath, wantRealFile, got)
 	}
 
 	changed, err := syncProfileFile(ProfileTarget{Path: linkPath, Shell: ShellKindBash}, []AliasEntry{{Name: "c", Command: "clear"}})
