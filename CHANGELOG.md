@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-26
+
+### Added
+- Added automatic per-Node pnpm store prune before built-in scanning in sys clean-my-mac
+- Added Antigravity IDE [SAFE] caches (Cache, CachedData, CachedExtensionVSIXs) and report-only [INFO] entries for ~/.gemini and ~/.antigravity
+
+### Changed
+- Renamed nvm Node candidate label from (unused/old) to (old / not default) for clarity
+- Updated wiki/Sys-Clean-My-Mac.md for v1.18.0
+
 ## [1.17.3] - 2026-12-26
 
 ### Changed
