@@ -498,6 +498,46 @@ func defaultCleanupCandidates(home, nvmDir string) []cleanupCandidate {
 			RemoveMode: removeContents,
 		},
 		{
+			Name:       "Antigravity cache",
+			Category:   "IDE",
+			Path:       filepath.Join(home, "Library", "Application Support", "Antigravity", "Cache"),
+			Note:       "Antigravity IDE HTTP/editor cache",
+			Risk:       riskSafe,
+			RemoveMode: removeContents,
+		},
+		{
+			Name:       "Antigravity CachedData",
+			Category:   "IDE",
+			Path:       filepath.Join(home, "Library", "Application Support", "Antigravity", "CachedData"),
+			Note:       "Cached V8 bytecode for old Antigravity versions",
+			Risk:       riskSafe,
+			RemoveMode: removeContents,
+		},
+		{
+			Name:       "Antigravity cached VSIXs",
+			Category:   "IDE",
+			Path:       filepath.Join(home, "Library", "Application Support", "Antigravity", "CachedExtensionVSIXs"),
+			Note:       "Downloaded extension installers",
+			Risk:       riskSafe,
+			RemoveMode: removeContents,
+		},
+		{
+			Name:       "Gemini / Antigravity AI data",
+			Category:   "IDE/AI",
+			Path:       filepath.Join(home, ".gemini"),
+			Note:       "Report only; contains AI history, settings, and brain data",
+			Risk:       riskInfo,
+			RemoveMode: removeNone,
+		},
+		{
+			Name:       "Antigravity config & extensions",
+			Category:   "IDE/AI",
+			Path:       filepath.Join(home, ".antigravity"),
+			Note:       "Report only; contains IDE extensions and settings",
+			Risk:       riskInfo,
+			RemoveMode: removeNone,
+		},
+		{
 			Name:       "JetBrains caches",
 			Category:   "IDE",
 			Path:       filepath.Join(home, "Library", "Caches", "JetBrains"),
@@ -586,7 +626,7 @@ func detectNVMNodeCandidates(nvmDir, activeNodeVer string) ([]cleanupCandidate, 
 			continue
 		}
 		candidates = append(candidates, cleanupCandidate{
-			Name:       fmt.Sprintf("nvm Node %s (unused/old)", v),
+			Name:       fmt.Sprintf("nvm Node %s (old / not default)", v),
 			Category:   "Node/nvm",
 			Path:       filepath.Join(versionsDir, v),
 			Note:       fmt.Sprintf("Old nvm Node version (keeping %s)", strings.Join(keptOrLatest(versions, protected), ", ")),
@@ -595,6 +635,133 @@ func detectNVMNodeCandidates(nvmDir, activeNodeVer string) ([]cleanupCandidate, 
 		})
 	}
 	return candidates, kept
+}
+
+type nvmPnpmBin struct {
+	Version  string
+	BinDir   string
+	PnpmPath string
+}
+
+type pnpmPruneResult struct {
+	Version string
+	Output  string
+	Err     error
+}
+
+func discoverNVMPnpmBins(nvmDir string) []nvmPnpmBin {
+	versionsDir := filepath.Join(nvmDir, "versions", "node")
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil {
+		return nil
+	}
+
+	var versions []string
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "v") {
+			versions = append(versions, e.Name())
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		return compareSemver(versions[i], versions[j]) < 0
+	})
+
+	var found []nvmPnpmBin
+	for _, v := range versions {
+		binDir := filepath.Join(versionsDir, v, "bin")
+		pnpmPath := filepath.Join(binDir, "pnpm")
+		info, err := os.Stat(pnpmPath)
+		if err == nil && !info.IsDir() {
+			found = append(found, nvmPnpmBin{
+				Version:  v,
+				BinDir:   binDir,
+				PnpmPath: pnpmPath,
+			})
+		}
+	}
+	return found
+}
+
+func execPnpmStorePrune(binDir, pnpmPath string) (string, error) {
+	cmd := exec.Command(pnpmPath, "store", "prune")
+	env := os.Environ()
+	if binDir != "" {
+		pathEnv := os.Getenv("PATH")
+		if pathEnv != "" {
+			pathEnv = binDir + string(os.PathListSeparator) + pathEnv
+		} else {
+			pathEnv = binDir
+		}
+		updated := make([]string, 0, len(env)+1)
+		replaced := false
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "PATH=") {
+				updated = append(updated, "PATH="+pathEnv)
+				replaced = true
+			} else {
+				updated = append(updated, kv)
+			}
+		}
+		if !replaced {
+			updated = append(updated, "PATH="+pathEnv)
+		}
+		env = updated
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func prunePnpmStores(nvmDir string, runner func(binDir, pnpmPath string) (string, error)) []pnpmPruneResult {
+	bins := discoverNVMPnpmBins(nvmDir)
+	if len(bins) == 0 {
+		globalPnpm, err := exec.LookPath("pnpm")
+		if err != nil {
+			return nil
+		}
+		out, err := runner("", globalPnpm)
+		return []pnpmPruneResult{{
+			Version: "global",
+			Output:  out,
+			Err:     err,
+		}}
+	}
+
+	results := make([]pnpmPruneResult, 0, len(bins))
+	for _, b := range bins {
+		out, err := runner(b.BinDir, b.PnpmPath)
+		results = append(results, pnpmPruneResult{
+			Version: b.Version,
+			Output:  out,
+			Err:     err,
+		})
+	}
+	return results
+}
+
+func runPnpmStorePrune(nvmDir string) {
+	var results []pnpmPruneResult
+	_ = ui.RunWithSpinner("Pruning unused pnpm store packages across installed Node versions...", func() error {
+		results = prunePnpmStores(nvmDir, execPnpmStorePrune)
+		return nil
+	})
+	if len(results) == 0 {
+		return
+	}
+
+	fmt.Printf("\n%s\n", ui.BoldStyle.Render("pnpm Store Prune"))
+	for _, r := range results {
+		if r.Err != nil {
+			fmt.Printf("  %s %s: %v\n", ui.ErrorIcon, r.Version, r.Err)
+			continue
+		}
+		if r.Output != "" {
+			summary := strings.ReplaceAll(r.Output, "\n", " | ")
+			fmt.Printf("  %s %s: %s\n", ui.CheckIcon, r.Version, ui.GrayStyle().Render(summary))
+		} else {
+			fmt.Printf("  %s %s: pruned\n", ui.CheckIcon, r.Version)
+		}
+	}
 }
 
 func keptOrLatest(versions []string, protected map[string]bool) []string {
