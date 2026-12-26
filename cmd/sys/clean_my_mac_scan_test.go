@@ -80,42 +80,60 @@ func TestRunSystemScanAndHotspots(t *testing.T) {
 	nvmDir := filepath.Join(home, ".nvm")
 
 	// Known safe caches
-	writeSizedFile(t, filepath.Join(home, ".npm", "cache.bin"), 4000)
-	writeSizedFile(t, filepath.Join(home, ".gradle", "caches", "dep.jar"), 6000)
+	npmPath := filepath.Join(home, ".npm")
+	gradlePath := filepath.Join(home, ".gradle", "caches")
+	writeSizedFile(t, filepath.Join(npmPath, "cache.bin"), 4000)
+	writeSizedFile(t, filepath.Join(gradlePath, "dep.jar"), 6000)
 
 	// Old nvm version (should be detected as caution)
-	writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", "v16.0.0", "bin", "node"), 5000)
+	oldNvmPath := filepath.Join(nvmDir, "versions", "node", "v16.0.0")
+	writeSizedFile(t, filepath.Join(oldNvmPath, "bin", "node"), 5000)
 	writeSizedFile(t, filepath.Join(nvmDir, "versions", "node", "v22.0.0", "bin", "node"), 1000)
 
 	// Unlisted large hidden directory hotspot
 	writeSizedFile(t, filepath.Join(home, ".ollama", "models", "model.bin"), 8000)
 
-	// Small known cache below MinBytes threshold
-	writeSizedFile(t, filepath.Join(home, ".cache", "pip", "tiny.whl"), 100)
+	// Small known cache below MinBytes threshold (use 100 bytes; 1 FS block is typically 4096 bytes)
+	pipPath := filepath.Join(home, ".cache", "pip")
+	writeSizedFile(t, filepath.Join(pipPath, "tiny.whl"), 100)
+
+	npmSize := calcDirSize(npmPath)
+	gradleSize := calcDirSize(gradlePath)
+	oldNvmSize := calcDirSize(oldNvmPath)
+	pipSize := calcDirSize(pipPath)
 
 	cfg := scanConfig{
 		HomeDir:       home,
 		NVMDir:        nvmDir,
 		ActiveNodeVer: "v22.0.0",
-		MinBytes:      1000,
+		MinBytes:      pipSize + 1,
 		HotspotMin:    5000,
 		MaxHotspots:   10,
+	}
+
+	// Ensure npmSize (4000B logical) is above pipSize+1 only when file sizes differ across blocks;
+	// if both fit in 1 block on this FS, write an extra block to npm.
+	if npmSize <= pipSize {
+		writeSizedFile(t, filepath.Join(npmPath, "extra.bin"), 8192)
+		npmSize = calcDirSize(npmPath)
 	}
 
 	report := runSystemScan(cfg)
 
 	if len(report.Targets) != 3 {
-		t.Fatalf("expected 3 targets >= 1000 bytes, got %d: %+v", len(report.Targets), report.Targets)
+		t.Fatalf("expected 3 targets >= %d bytes, got %d: %+v", cfg.MinBytes, len(report.Targets), report.Targets)
 	}
 	// Sorted descending by size
 	if report.Targets[0].Size < report.Targets[1].Size || report.Targets[1].Size < report.Targets[2].Size {
 		t.Fatalf("targets are not sorted descending by size: %+v", report.Targets)
 	}
-	if report.TotalSafe != 10000 {
-		t.Errorf("TotalSafe = %d, want 10000", report.TotalSafe)
+	wantSafe := npmSize + gradleSize
+	if report.TotalSafe != wantSafe {
+		t.Errorf("TotalSafe = %d, want %d", report.TotalSafe, wantSafe)
 	}
-	if report.TotalAll != 15000 {
-		t.Errorf("TotalAll = %d, want 15000", report.TotalAll)
+	wantAll := wantSafe + oldNvmSize
+	if report.TotalAll != wantAll {
+		t.Errorf("TotalAll = %d, want %d", report.TotalAll, wantAll)
 	}
 
 	if len(report.Hotspots) != 1 || report.Hotspots[0].Name != "~/.ollama" {
@@ -128,6 +146,7 @@ func TestDeleteCleanupTargetModes(t *testing.T) {
 		dir := t.TempDir()
 		writeSizedFile(t, filepath.Join(dir, "a.tmp"), 500)
 		writeSizedFile(t, filepath.Join(dir, "sub", "b.tmp"), 700)
+		wantFreed := calcDirSize(dir)
 
 		target := cleanupTarget{
 			cleanupCandidate: cleanupCandidate{
@@ -135,15 +154,15 @@ func TestDeleteCleanupTargetModes(t *testing.T) {
 				Path:       dir,
 				RemoveMode: removeContents,
 			},
-			Size: 1200,
+			Size: wantFreed,
 		}
 
 		freed, err := deleteCleanupTarget(target)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if freed != 1200 {
-			t.Errorf("freed = %d, want 1200", freed)
+		if freed != wantFreed {
+			t.Errorf("freed = %d, want %d", freed, wantFreed)
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {

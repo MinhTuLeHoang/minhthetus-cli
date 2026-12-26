@@ -875,6 +875,9 @@ func deleteCleanupTarget(t cleanupTarget) (int64, error) {
 }
 
 func entrySize(path string, e fs.DirEntry) int64 {
+	if e.Type()&os.ModeSymlink != 0 {
+		return 0
+	}
 	if e.IsDir() {
 		return calcDirSize(path)
 	}
@@ -882,7 +885,8 @@ func entrySize(path string, e fs.DirEntry) int64 {
 	if err != nil {
 		return 0
 	}
-	return info.Size()
+	bytes, _, _ := actualFileDiskUsage(info)
+	return bytes
 }
 
 func printScanReport(report scanReport, minBytes int64) {
