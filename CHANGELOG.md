@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.2] - 2026-12-26
+
+### Changed
+- Added an ACTION column ([ADD] / [UPDATE]) showing oldIP -> newIP in the sys host preview table
+- Updated wiki/Sys-Host.md for v1.17.2
+
+### Fixed
+- Updated sys host Add Host to replace existing domains with a new IP instead of duplicating entries
+- Disabled mouse capture in ui.ScrollView so users can highlight and copy text in sys host search results
+- Resolved symlinks for macOS TempDir in TestSyncProfileFile_PreservesSymlink (#85)
+
 ## [1.17.1] - 2026-12-25
 
 ### Fixed
